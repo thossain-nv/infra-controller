@@ -500,8 +500,14 @@ func generatedCommandRequiresSiteScope(
 	args []string,
 ) bool {
 	resource, _, _ := strings.Cut(info.Name, " ")
-	switch resource {
-	case "domain", "dpu-machine", "rack", "rule", "task-run", "tray":
+	switch {
+	case resource == "domain" ||
+		resource == "dpu-machine" ||
+		resource == "rack" ||
+		resource == "rule" ||
+		resource == "task-run" ||
+		resource == "tray" ||
+		strings.HasPrefix(info.Name, "machine validation tests "):
 		// Guided forms and scalar body flags need a persisted scope so their
 		// resource selectors use the correct Site. Opaque JSON already
 		// carries its own siteId and remains an explicit escape hatch unless

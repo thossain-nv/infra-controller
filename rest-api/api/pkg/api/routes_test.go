@@ -66,7 +66,7 @@ func TestNewAPIRoutes(t *testing.T) {
 		"expected-rack-group":       8,
 		"expected-switch":           7,
 		"instance-type":             5,
-		"machine":                   25,
+		"machine":                   35,
 		"allocation":                6,
 		"subnet":                    5,
 		"machine-instance-type":     3,
@@ -342,7 +342,22 @@ func TestNewAPIRoutes(t *testing.T) {
 			assertRouteExists(t, got, http.MethodPost, machineAdminPath+"/decommission")
 			assertRouteExists(t, got, http.MethodPost, machineAdminPath+"/validation/run")
 			assertRouteExists(t, got, http.MethodGet, machineAdminPath+"/validation/run")
+			assertRouteExists(t, got, http.MethodGet, machineAdminPath+"/validation/run/:validationId/item")
+			assertRouteExists(t, got, http.MethodGet, machineAdminPath+"/validation/run/:validationId/item/:runItemId/attempt")
+			assertRouteExists(t, got, http.MethodGet, machineAdminPath+"/validation/run/:validationId/item/:runItemId/attempt/:attemptId")
 			assertRouteExists(t, got, http.MethodGet, machineAdminPath+"/validation/result")
+
+			machineValidationTestPath := "/org/:orgName/" + cfg.GetAPIName() + "/machine/validation/test"
+			assertRouteExists(t, got, http.MethodGet, machineValidationTestPath)
+			assertRouteExists(t, got, http.MethodPost, machineValidationTestPath)
+			assertRouteExists(t, got, http.MethodGet, machineValidationTestPath+"/:testId/version")
+			assertRouteExists(t, got, http.MethodGet, machineValidationTestPath+"/:testId/version/:version")
+			assertRouteExists(t, got, http.MethodPatch, machineValidationTestPath+"/:testId/version/:version")
+			assertRouteExists(t, got, http.MethodPost, machineValidationTestPath+"/:testId/version/:version/verify")
+			assertRouteExists(t, got, http.MethodPost, machineValidationTestPath+"/:testId/version/:version/approve-full-host")
+			assertRouteBefore(t, got, http.MethodGet, machineValidationTestPath, http.MethodGet, machineAdminPath)
+			assertRouteBefore(t, got, http.MethodGet, machineValidationTestPath+"/:testId/version", http.MethodGet, machineAdminPath)
+			assertRouteBefore(t, got, http.MethodGet, machineValidationTestPath+"/:testId/version/:version", http.MethodGet, machineAdminPath)
 
 			siteMachineValidationPath := "/org/:orgName/" + cfg.GetAPIName() + "/site/:siteID/machine-validation/machine/:machineID"
 			assertRouteExists(t, got, http.MethodGet, siteMachineValidationPath+"/runs")

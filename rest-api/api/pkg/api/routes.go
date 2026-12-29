@@ -823,6 +823,42 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 			Method:  http.MethodGet,
 			Handler: apiHandler.NewGetAllMachineLabelValueHandler(dbSession),
 		},
+		// Machine Validation catalog and plugin lifecycle endpoints (registered before /machine/:id)
+		{
+			Path:    apiPathPrefix + "/machine/validation/test",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetAllMachineValidationTestsHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/validation/test",
+			Method:  http.MethodPost,
+			Handler: apiHandler.NewCreateMachineValidationTestHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/validation/test/:testId/version",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetAllMachineValidationTestVersionsHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/validation/test/:testId/version/:version",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetMachineValidationTestHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/validation/test/:testId/version/:version",
+			Method:  http.MethodPatch,
+			Handler: apiHandler.NewUpdateMachineValidationTestHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/validation/test/:testId/version/:version/verify",
+			Method:  http.MethodPost,
+			Handler: apiHandler.NewVerifyMachineValidationTestHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/validation/test/:testId/version/:version/approve-full-host",
+			Method:  http.MethodPost,
+			Handler: apiHandler.NewApproveMachineValidationTestFullHostHandler(dbSession, scp),
+		},
 		{
 			Path:    apiPathPrefix + "/machine/:id",
 			Method:  http.MethodGet,
@@ -908,6 +944,21 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 			Path:    apiPathPrefix + "/machine/:id/validation/run",
 			Method:  http.MethodGet,
 			Handler: apiHandler.NewGetAllMachineValidationRunHandler(dbSession, tc, scp, cfg),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/:id/validation/run/:validationId/item",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetAllMachineValidationRunItemsHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/:id/validation/run/:validationId/item/:runItemId/attempt",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetAllMachineValidationAttemptsHandler(dbSession, scp),
+		},
+		{
+			Path:    apiPathPrefix + "/machine/:id/validation/run/:validationId/item/:runItemId/attempt/:attemptId",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetMachineValidationAttemptHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/machine/:id/validation/result",
@@ -1145,25 +1196,27 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 			Handler: apiHandler.NewGetAuditEntryHandler(dbSession),
 		},
 		// Machine Validation endpoints
+		// Deprecated Site-scoped Machine Validation routes retained for backward compatibility;
+		// use /machine/validation and /machine/:id/validation instead.
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test",
 			Method:  http.MethodPost,
-			Handler: apiHandler.NewCreateMachineValidationTestHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewLegacyCreateMachineValidationTestHandler(dbSession, tc, scp, cfg),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test/:id/version/:version",
 			Method:  http.MethodPatch,
-			Handler: apiHandler.NewUpdateMachineValidationTestHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewLegacyUpdateMachineValidationTestHandler(dbSession, tc, scp, cfg),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetAllMachineValidationTestHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewLegacyGetAllMachineValidationTestHandler(dbSession, tc, scp, cfg),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test/:id/version/:version",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetMachineValidationTestHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewLegacyGetMachineValidationTestHandler(dbSession, tc, scp, cfg),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/machine/:machineID/results",

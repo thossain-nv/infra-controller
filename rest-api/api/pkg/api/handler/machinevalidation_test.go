@@ -34,7 +34,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestCreateMachineValidationTestHandler(t *testing.T) {
+func TestLegacyCreateMachineValidationTestHandler(t *testing.T) {
 	ctx := context.Background()
 	dbSession := testMachineInitDB(t)
 	defer dbSession.Close()
@@ -133,7 +133,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 	tests := []struct {
 		name           string
 		reqOrgName     string
-		reqBodyModel   *model.APIMachineValidationTestCreateRequest
+		reqBodyModel   *model.APILegacyMachineValidationTestCreateRequest
 		user           *cdbm.User
 		expectedErr    bool
 		expectedStatus int
@@ -142,7 +142,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when user not found in request context",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Name:    testName,
 				Command: testCommand,
 				Args:    testArgs,
@@ -155,7 +155,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when user not found in org",
 			reqOrgName: "SomeOrg",
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Name:    testName,
 				Command: testCommand,
 				Args:    testArgs,
@@ -168,7 +168,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when request does not include Name",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Command: testCommand,
 				Args:    testArgs,
 			},
@@ -180,7 +180,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when request does not include Command",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Name: testName,
 				Args: testArgs,
 			},
@@ -192,7 +192,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when request does not include Args",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Name:    testName,
 				Command: testCommand,
 			},
@@ -204,7 +204,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when workflow times out",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Name:    testName,
 				Command: testCommand,
 				Args:    testArgs,
@@ -217,7 +217,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "no error",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestCreateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestCreateRequest{
 				Name:    testName,
 				Command: testCommand,
 				Args:    testArgs,
@@ -251,7 +251,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 
 			ec.SetRequest(ec.Request().WithContext(ctx))
 
-			cosh := CreateMachineValidationTestHandler{
+			cosh := LegacyCreateMachineValidationTestHandler{
 				dbSession: dbSession,
 				tc:        tempClient,
 				cfg:       cfg,
@@ -274,7 +274,7 @@ func TestCreateMachineValidationTestHandler(t *testing.T) {
 	}
 }
 
-func TestUpdateMachineValidationTestHandler(t *testing.T) {
+func TestLegacyUpdateMachineValidationTestHandler(t *testing.T) {
 	ctx := context.Background()
 	dbSession := testMachineInitDB(t)
 	defer dbSession.Close()
@@ -373,7 +373,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 	tests := []struct {
 		name           string
 		reqOrgName     string
-		reqBodyModel   *model.APIMachineValidationTestUpdateRequest
+		reqBodyModel   *model.APILegacyMachineValidationTestUpdateRequest
 		user           *cdbm.User
 		expectedErr    bool
 		expectedStatus int
@@ -382,7 +382,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when user not found in request context",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestUpdateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestUpdateRequest{
 				Name: &testName,
 			},
 			user:           nil,
@@ -393,7 +393,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when user not found in org",
 			reqOrgName: "SomeOrg",
-			reqBodyModel: &model.APIMachineValidationTestUpdateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestUpdateRequest{
 				Name: &testName,
 			},
 			user:           pvu,
@@ -404,7 +404,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "error when workflow times out",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestUpdateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestUpdateRequest{
 				Name: &testName,
 			},
 			user:           pvu,
@@ -415,7 +415,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 		{
 			name:       "no error",
 			reqOrgName: ipOrg1,
-			reqBodyModel: &model.APIMachineValidationTestUpdateRequest{
+			reqBodyModel: &model.APILegacyMachineValidationTestUpdateRequest{
 				Name: &testName,
 			},
 			user:           pvu,
@@ -447,7 +447,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 
 			ec.SetRequest(ec.Request().WithContext(ctx))
 
-			cosh := UpdateMachineValidationTestHandler{
+			cosh := LegacyUpdateMachineValidationTestHandler{
 				dbSession: dbSession,
 				tc:        tempClient,
 				cfg:       cfg,
@@ -470,7 +470,7 @@ func TestUpdateMachineValidationTestHandler(t *testing.T) {
 	}
 }
 
-func TestGetAllMachineValidationTestHandler(t *testing.T) {
+func TestLegacyGetAllMachineValidationTestHandler(t *testing.T) {
 	ctx := context.Background()
 	dbSession := testMachineInitDB(t)
 	defer dbSession.Close()
@@ -602,7 +602,7 @@ func TestGetAllMachineValidationTestHandler(t *testing.T) {
 
 			ec.SetRequest(ec.Request().WithContext(ctx))
 
-			cosh := GetAllMachineValidationTestHandler{
+			cosh := LegacyGetAllMachineValidationTestHandler{
 				dbSession: dbSession,
 				tc:        tempClient,
 				cfg:       cfg,
@@ -628,7 +628,7 @@ func TestGetAllMachineValidationTestHandler(t *testing.T) {
 	}
 }
 
-func TestGetMachineValidationTestHandler(t *testing.T) {
+func TestLegacyGetMachineValidationTestHandler(t *testing.T) {
 	ctx := context.Background()
 	dbSession := testMachineInitDB(t)
 	defer dbSession.Close()
@@ -759,7 +759,7 @@ func TestGetMachineValidationTestHandler(t *testing.T) {
 
 			ec.SetRequest(ec.Request().WithContext(ctx))
 
-			cosh := GetMachineValidationTestHandler{
+			cosh := LegacyGetMachineValidationTestHandler{
 				dbSession: dbSession,
 				tc:        tempClient,
 				cfg:       cfg,

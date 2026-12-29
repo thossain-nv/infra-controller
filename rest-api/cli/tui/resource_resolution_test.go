@@ -368,6 +368,36 @@ func testRunGeneratedTUICommand_ResourceSelectors(t *testing.T) {
 				"/v2/org/acme/nico/site-explorer/endpoint": `[{"report":{"machineId":"machine-1","chassis":[{"id":"Chassis_0"}]}}]`,
 			},
 		},
+		{
+			name: "machine validation test verify", command: "machine validation tests verify", method: http.MethodPost,
+			path:        "/v2/org/acme/nico/machine/validation/test/forge_DcgmFullPlugin/version/V1-T1700000000000000/verify",
+			args:        []string{"--site-id", "site-1"},
+			scopeSiteID: "old-site",
+			responses: map[string]string{
+				"/v2/org/acme/nico/machine/validation/test":                              `[{"testId":"forge_DcgmFullPlugin","name":"DcgmFullPlugin","version":"V1-T1700000000000000"}]`,
+				"/v2/org/acme/nico/machine/validation/test/forge_DcgmFullPlugin/version": `[{"testId":"forge_DcgmFullPlugin","version":"V1-T1700000000000000"}]`,
+			},
+		},
+		{
+			name: "machine validation test update", command: "machine validation tests update", method: http.MethodPatch,
+			path:        "/v2/org/acme/nico/machine/validation/test/forge_DcgmFullPlugin/version/V1-T1700000000000000",
+			args:        []string{"--is-enabled", "true"},
+			scopeSiteID: "site-1",
+			responses: map[string]string{
+				"/v2/org/acme/nico/machine/validation/test":                              `[{"testId":"forge_DcgmFullPlugin","name":"DcgmFullPlugin","version":"V1-T1700000000000000"}]`,
+				"/v2/org/acme/nico/machine/validation/test/forge_DcgmFullPlugin/version": `[{"testId":"forge_DcgmFullPlugin","version":"V1-T1700000000000000"}]`,
+			},
+		},
+		{
+			name: "machine validation attempt get", command: "machine validation attempts get", method: http.MethodGet,
+			path:        "/v2/org/acme/nico/machine/machine-1/validation/run/20000000-0000-4000-8000-000000000001/item/30000000-0000-4000-8000-000000000001/attempt/40000000-0000-4000-8000-000000000001",
+			scopeSiteID: "site-1",
+			responses: map[string]string{
+				"/v2/org/acme/nico/machine/machine-1/validation/run":                                                                                        `[{"validationID":"20000000-0000-4000-8000-000000000001","name":"Run1","status":{"state":"Succeeded"}}]`,
+				"/v2/org/acme/nico/machine/machine-1/validation/run/20000000-0000-4000-8000-000000000001/item":                                              `[{"runItemId":"30000000-0000-4000-8000-000000000001","testId":"forge_Dcgm","testVersion":"V1-T1","state":"Succeeded"}]`,
+				"/v2/org/acme/nico/machine/machine-1/validation/run/20000000-0000-4000-8000-000000000001/item/30000000-0000-4000-8000-000000000001/attempt": `[{"attemptId":"40000000-0000-4000-8000-000000000001","attemptNumber":1,"state":"Succeeded"}]`,
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			executed := 0

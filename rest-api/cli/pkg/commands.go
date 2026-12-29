@@ -220,17 +220,27 @@ var commandPathAliases = map[string][]string{
 // old top-level resource and the synthetic path under the new tag both need to
 // disappear, or when related operations need one reviewed group.
 var commandPathReplacements = map[string][]string{
-	"factory-reset-tray":                    {"tray", "factory-reset"},
-	"factory-reset-nvlink-domain":           {"domain", "nvlink", "factory-reset"},
-	"get-tenant-routing-profile":            {"tenant", "routing-profile", "get"},
-	"get-current-tenant-routing-profile":    {"tenant", "routing-profile", "current"},
-	"update-tenant-routing-profile":         {"tenant", "routing-profile", "update"},
-	"update-current-tenant-routing-profile": {"tenant", "routing-profile", "update-current"},
-	"get-all-machine-validation-results":    {"machine", "validation", "results", "list"},
-	"get-all-machine-validation-runs":       {"machine", "validation", "runs", "list"},
-	"reprovision-machine-dpu":               {"machine", "dpu", "reprovision"},
-	"reset-machine-bmc":                     {"machine", "bmc", "reset"},
-	"start-machine-validation":              {"machine", "validation", "start"},
+	"factory-reset-tray":                        {"tray", "factory-reset"},
+	"factory-reset-nvlink-domain":               {"domain", "nvlink", "factory-reset"},
+	"get-tenant-routing-profile":                {"tenant", "routing-profile", "get"},
+	"get-current-tenant-routing-profile":        {"tenant", "routing-profile", "current"},
+	"update-tenant-routing-profile":             {"tenant", "routing-profile", "update"},
+	"update-current-tenant-routing-profile":     {"tenant", "routing-profile", "update-current"},
+	"get-all-machine-validation-results":        {"machine", "validation", "results", "list"},
+	"get-all-machine-validation-runs":           {"machine", "validation", "runs", "list"},
+	"get-all-machine-validation-run-items":      {"machine", "validation", "run-items", "list"},
+	"get-all-machine-validation-attempts":       {"machine", "validation", "attempts", "list"},
+	"get-machine-validation-attempt":            {"machine", "validation", "attempts", "get"},
+	"get-all-machine-validation-tests":          {"machine", "validation", "tests", "list"},
+	"create-machine-validation-test":            {"machine", "validation", "tests", "create"},
+	"get-all-machine-validation-test-versions":  {"machine", "validation", "tests", "versions"},
+	"get-machine-validation-test":               {"machine", "validation", "tests", "get"},
+	"update-machine-validation-test":            {"machine", "validation", "tests", "update"},
+	"verify-machine-validation-test":            {"machine", "validation", "tests", "verify"},
+	"approve-machine-validation-test-full-host": {"machine", "validation", "tests", "approve-full-host"},
+	"reprovision-machine-dpu":                   {"machine", "dpu", "reprovision"},
+	"reset-machine-bmc":                         {"machine", "bmc", "reset"},
+	"start-machine-validation":                  {"machine", "validation", "start"},
 }
 
 // additionalCommandPathAliases preserves established command paths when an

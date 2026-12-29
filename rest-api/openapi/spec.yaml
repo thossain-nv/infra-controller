@@ -14276,6 +14276,458 @@ paths:
         Org must have an Infrastructure Provider entity and own the Site that
         the Machine belongs to. User must have authorization role with
         `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/validation/test':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+    get:
+      summary: Retrieve all Machine validation tests
+      tags:
+        - Machine
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          in: query
+          name: siteId
+          required: true
+          description: ID of the Site
+        - schema:
+            type: string
+            minLength: 1
+          in: query
+          name: testId
+          description: Filter by test ID
+        - schema:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          in: query
+          name: supportedPlatforms
+          description: Filter by supported platform
+        - schema:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          in: query
+          name: contexts
+          description: Filter by validation context
+        - schema:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          in: query
+          name: customTags
+          description: Filter by custom tag
+        - schema:
+            type: boolean
+          in: query
+          name: isReadOnly
+          description: Filter by read-only flag
+        - schema:
+            type: boolean
+          in: query
+          name: isEnabled
+          description: Filter by enabled state
+        - schema:
+            type: boolean
+          in: query
+          name: isVerified
+          description: Filter by verification state
+        - schema:
+            $ref: '#/components/schemas/PageNumber'
+            example: 1
+            default: 1
+          in: query
+          name: pageNumber
+          description: Page number for pagination query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 20
+          in: query
+          name: pageSize
+          description: Page size for pagination query
+        - schema:
+            type: string
+            enum:
+              - VERSION_ASC
+              - VERSION_DESC
+              - NAME_ASC
+              - NAME_DESC
+            default: VERSION_DESC
+          in: query
+          name: orderBy
+          description: Ordering for returned test revisions
+      responses:
+        '200':
+          description: Machine validation tests and plugin revisions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MachineValidationTest'
+          headers:
+            X-Pagination:
+              schema:
+                type: string
+                example: '{"pageNumber":1,"pageSize":20,"total":2,"orderBy":"VERSION_DESC"}'
+              description: Pagination result in JSON format
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-all-machine-validation-tests
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve Machine validation tests and OCI plugin revisions on a Site. Results default to `VERSION_DESC`, which orders revisions numerically by revision number before falling back to version string order.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
+    post:
+      summary: Create a Machine validation plugin revision
+      tags:
+        - Machine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineValidationTestCreateRequest'
+      responses:
+        '201':
+          description: Created Machine validation plugin revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineValidationTest'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: create-machine-validation-test
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Create an immutable OCI container plugin revision for Machine validation on a Site. When `contexts` is omitted, it defaults to `["OnDemand"]`. New revisions start unverified and disabled; verify the revision (and approve full host access if `plugin.hostAccessFull` is `true`) before enabling it.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/validation/test/{testId}/version':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+          minLength: 1
+        name: testId
+        in: path
+        required: true
+        description: ID of the Machine validation test
+    get:
+      summary: Retrieve all revisions of a Machine validation test
+      tags:
+        - Machine
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          in: query
+          name: siteId
+          required: true
+          description: ID of the Site
+        - schema:
+            type: boolean
+          in: query
+          name: isReadOnly
+          description: Filter by read-only flag
+        - schema:
+            type: boolean
+          in: query
+          name: isEnabled
+          description: Filter by enabled state
+        - schema:
+            type: boolean
+          in: query
+          name: isVerified
+          description: Filter by verification state
+        - schema:
+            $ref: '#/components/schemas/PageNumber'
+            example: 1
+            default: 1
+          in: query
+          name: pageNumber
+          description: Page number for pagination query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 20
+          in: query
+          name: pageSize
+          description: Page size for pagination query
+        - schema:
+            type: string
+            enum:
+              - VERSION_ASC
+              - VERSION_DESC
+            default: VERSION_DESC
+          in: query
+          name: orderBy
+          description: Revision version ordering
+      responses:
+        '200':
+          description: Revisions of the Machine validation test
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MachineValidationTest'
+          headers:
+            X-Pagination:
+              schema:
+                type: string
+                example: '{"pageNumber":1,"pageSize":20,"total":2,"orderBy":"VERSION_DESC"}'
+              description: Pagination result in JSON format
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-all-machine-validation-test-versions
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve all revisions of a Machine validation test on a Site. Returns `404` when `testId` has no revisions on the Site.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/validation/test/{testId}/version/{version}':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+          minLength: 1
+        name: testId
+        in: path
+        required: true
+        description: ID of the Machine validation test
+      - schema:
+          type: string
+          minLength: 1
+        name: version
+        in: path
+        required: true
+        description: Version of the Machine validation test revision
+    get:
+      summary: Retrieve a Machine validation test revision
+      tags:
+        - Machine
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          in: query
+          name: siteId
+          required: true
+          description: ID of the Site
+      responses:
+        '200':
+          description: Machine validation test revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineValidationTest'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-machine-validation-test
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve a single Machine validation test or OCI plugin revision by `testId` and `version`.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
+    patch:
+      summary: Enable or disable a Machine validation test revision
+      tags:
+        - Machine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineValidationTestUpdateRequest'
+      responses:
+        '200':
+          description: Updated Machine validation test revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineValidationTest'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: update-machine-validation-test
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Enable or disable a Machine validation test or OCI plugin revision on a Site. Enabling an OCI plugin revision requires prior verification (plus full-host approval when `plugin.hostAccessFull` is `true`). Enabling one plugin revision atomically disables any previously enabled plugin revision of the same `testId`.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/validation/test/{testId}/version/{version}/verify':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+          minLength: 1
+        name: testId
+        in: path
+        required: true
+        description: ID of the Machine validation test
+      - schema:
+          type: string
+          minLength: 1
+        name: version
+        in: path
+        required: true
+        description: Version of the Machine validation test revision
+    post:
+      summary: Verify a Machine validation test revision
+      tags:
+        - Machine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineValidationTestActionRequest'
+      responses:
+        '200':
+          description: Verified Machine validation test revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineValidationTest'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: verify-machine-validation-test
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Mark one immutable Machine validation test or OCI plugin revision as verified on a Site so it can be enabled.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/validation/test/{testId}/version/{version}/approve-full-host':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+          minLength: 1
+        name: testId
+        in: path
+        required: true
+        description: ID of the Machine validation test
+      - schema:
+          type: string
+          minLength: 1
+        name: version
+        in: path
+        required: true
+        description: Version of the Machine validation test revision
+    post:
+      summary: Approve full host access for a Machine validation plugin revision
+      tags:
+        - Machine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachineValidationTestActionRequest'
+      responses:
+        '200':
+          description: Approved Machine validation plugin revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineValidationTest'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: approve-machine-validation-test-full-host
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Approve the writable host-root mount for one immutable OCI plugin revision that sets `plugin.hostAccessFull` to `true`.
+
+        Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
   '/v2/org/{org}/nico/machine/{machineId}/validation/run':
     parameters:
       - schema:
@@ -14318,7 +14770,7 @@ paths:
       description: |-
         Retrieve validation runs for a specific Machine.
 
-        Org must have an Infrastructure Provider entity that owns the Machine. User must have authorization role with `PROVIDER_ADMIN` suffix.
+        Org must have an Infrastructure Provider entity that owns the Machine (`PROVIDER_ADMIN` role), or a Tenant entity with `targetedInstanceCreation` enabled at the Machine's Site (`TENANT_ADMIN` role).
     post:
       summary: Create an on-demand Machine validation run
       tags:
@@ -14351,6 +14803,237 @@ paths:
         Create an on-demand Machine validation run. The Machine must be in a state accepted by NICo Core.
 
         Org must have an Infrastructure Provider entity and own the Site that the Machine belongs to. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/{machineId}/validation/run/{validationId}/item':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+        name: machineId
+        in: path
+        required: true
+        description: ID of the Machine
+      - schema:
+          type: string
+          format: uuid
+        name: validationId
+        in: path
+        required: true
+        description: ID of the Machine validation run
+    get:
+      summary: Retrieve all run items for a Machine validation run
+      tags:
+        - Machine
+      parameters:
+        - schema:
+            $ref: '#/components/schemas/PageNumber'
+            example: 1
+            default: 1
+          in: query
+          name: pageNumber
+          description: Page number for pagination query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 20
+          in: query
+          name: pageSize
+          description: Page size for pagination query
+        - schema:
+            type: string
+            enum:
+              - ORDER_INDEX_ASC
+              - ORDER_INDEX_DESC
+            default: ORDER_INDEX_ASC
+          in: query
+          name: orderBy
+          description: Execution order index sorting
+      responses:
+        '200':
+          description: Planned execution items for the Machine validation run
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MachineValidationRunItem'
+          headers:
+            X-Pagination:
+              schema:
+                type: string
+                example: '{"pageNumber":1,"pageSize":20,"total":1,"orderBy":"ORDER_INDEX_ASC"}'
+              description: Pagination result in JSON format
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-all-machine-validation-run-items
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve planned test execution items for a specific Machine validation run, ordered by `orderIndex`. Returns `404` when the Machine or validation run is not found on that Machine.
+
+        Org must have an Infrastructure Provider entity that owns the Machine. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/{machineId}/validation/run/{validationId}/item/{runItemId}/attempt':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+        name: machineId
+        in: path
+        required: true
+        description: ID of the Machine
+      - schema:
+          type: string
+          format: uuid
+        name: validationId
+        in: path
+        required: true
+        description: ID of the Machine validation run
+      - schema:
+          type: string
+          format: uuid
+        name: runItemId
+        in: path
+        required: true
+        description: ID of the Machine validation run item
+    get:
+      summary: Retrieve all attempts for a Machine validation run item
+      tags:
+        - Machine
+      parameters:
+        - schema:
+            $ref: '#/components/schemas/PageNumber'
+            example: 1
+            default: 1
+          in: query
+          name: pageNumber
+          description: Page number for pagination query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 20
+          in: query
+          name: pageSize
+          description: Page size for pagination query
+        - schema:
+            type: string
+            enum:
+              - ATTEMPT_NUMBER_ASC
+              - ATTEMPT_NUMBER_DESC
+            default: ATTEMPT_NUMBER_ASC
+          in: query
+          name: orderBy
+          description: Attempt number ordering
+      responses:
+        '200':
+          description: Execution attempts for the Machine validation run item
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MachineValidationAttempt'
+          headers:
+            X-Pagination:
+              schema:
+                type: string
+                example: '{"pageNumber":1,"pageSize":20,"total":1,"orderBy":"ATTEMPT_NUMBER_ASC"}'
+              description: Pagination result in JSON format
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-all-machine-validation-attempts
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve execution attempts for a specific Machine validation run item, ordered by `attemptNumber`. Returns `404` when the Machine, validation run or run item is not found in that hierarchy.
+
+        Org must have an Infrastructure Provider entity that owns the Machine. User must have authorization role with `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/{machineId}/validation/run/{validationId}/item/{runItemId}/attempt/{attemptId}':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+      - schema:
+          type: string
+        name: machineId
+        in: path
+        required: true
+        description: ID of the Machine
+      - schema:
+          type: string
+          format: uuid
+        name: validationId
+        in: path
+        required: true
+        description: ID of the Machine validation run
+      - schema:
+          type: string
+          format: uuid
+        name: runItemId
+        in: path
+        required: true
+        description: ID of the Machine validation run item
+      - schema:
+          type: string
+          format: uuid
+        name: attemptId
+        in: path
+        required: true
+        description: ID of the Machine validation attempt
+    get:
+      summary: Retrieve a Machine validation attempt
+      tags:
+        - Machine
+      responses:
+        '200':
+          description: Machine validation execution attempt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineValidationAttempt'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-machine-validation-attempt
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve one execution attempt for a Machine validation run item. Returns `404` when the Machine, validation run, run item or attempt is not found in that hierarchy.
+
+        Org must have an Infrastructure Provider entity that owns the Machine. User must have authorization role with `PROVIDER_ADMIN` suffix.
   '/v2/org/{org}/nico/machine/{machineId}/validation/result':
     parameters:
       - schema:
@@ -14391,9 +15074,9 @@ paths:
         - machine
         - validation
       description: |-
-        Retrieve validation results for a specific Machine.
+        Retrieve validation results for a specific Machine. Privileged Tenant responses return empty strings for `stdOut` and `stdErr`.
 
-        Org must have an Infrastructure Provider entity that owns the Machine. User must have authorization role with `PROVIDER_ADMIN` suffix.
+        Org must have an Infrastructure Provider entity that owns the Machine (`PROVIDER_ADMIN` role), or a Tenant entity with `targetedInstanceCreation` enabled at the Machine's Site (`TENANT_ADMIN` role).
   '/v2/org/{org}/nico/machine/{machineId}/status-history':
     parameters:
       - schema:
@@ -24200,6 +24883,7 @@ components:
           machineID: fm100htes3rn1npvbtm5qd57dkilaag7ljugl1llmm7rfuq1ov50i0rpl30
           startTime: '2026-08-03T20:00:00Z'
           endTime: null
+          lastHeartbeatAt: '2026-08-03T20:01:30Z'
           name: Test_fm100htes3rn1npvbtm5qd57dkilaag7ljugl1llmm7rfuq1ov50i0rpl30
           context: OnDemand
           status:
@@ -24233,6 +24917,12 @@ components:
             - 'null'
           format: date-time
           description: Time the validation run completed, or null while it is active.
+        lastHeartbeatAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Time of the latest heartbeat received from the validation runner, or null when no heartbeat has been recorded.
         name:
           type: string
           description: Name of the validation run.
@@ -24346,6 +25036,552 @@ components:
         testID:
           type: string
           description: ID of the validation test.
+    MachineValidationExecutionState:
+      type: string
+      title: MachineValidationExecutionState
+      description: Execution state of a Machine validation run item or attempt
+      enum:
+        - Pending
+        - Running
+        - Succeeded
+        - Failed
+        - TimedOut
+        - Cancelled
+        - Skipped
+    MachineValidationPlugin:
+      type: object
+      title: MachineValidationPlugin
+      description: OCI container plugin configuration for a Machine validation test revision
+      examples:
+        - type: container
+          containerPluginAdapter: dcgm
+          image: nvcr.io/nvidia/dcgm-plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          entrypoint:
+            - /usr/local/bin/dcgm-plugin
+            - run
+          parametersJson: '{"level":3}'
+          privileged: true
+          hostAccessFull: false
+      required:
+        - type
+        - containerPluginAdapter
+        - image
+        - entrypoint
+        - parametersJson
+        - privileged
+        - hostAccessFull
+      properties:
+        type:
+          type: string
+          description: Plugin execution runtime type (`container`).
+        containerPluginAdapter:
+          type:
+            - string
+            - 'null'
+          description: Optional container plugin adapter identifier, or null when using the standard plugin protocol.
+        image:
+          type: string
+          description: Digest-pinned OCI container image reference (`<registry>/<repo>@sha256:<64-hex>`).
+        entrypoint:
+          type: array
+          items:
+            type: string
+          description: Container entrypoint arguments executed inside the plugin container.
+        parametersJson:
+          type: string
+          description: JSON object string passed to the plugin at runtime.
+        privileged:
+          type: boolean
+          description: Whether the plugin container runs in privileged mode.
+        hostAccessFull:
+          type: boolean
+          description: Whether the plugin container mounts the host root filesystem read-write.
+    MachineValidationPluginCreateRequest:
+      type: object
+      title: MachineValidationPluginCreateRequest
+      description: Request payload for configuring an OCI container validation plugin
+      examples:
+        - type: container
+          containerPluginAdapter: dcgm
+          image: nvcr.io/nvidia/dcgm-plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          entrypoint:
+            - /usr/local/bin/dcgm-plugin
+            - run
+          parametersJson: '{"level":3}'
+          privileged: true
+          hostAccessFull: false
+      required:
+        - image
+        - entrypoint
+      properties:
+        type:
+          type: string
+          enum:
+            - container
+          default: container
+          description: Plugin execution runtime type.
+        containerPluginAdapter:
+          type: string
+          minLength: 1
+          description: Optional container plugin adapter identifier.
+        image:
+          type: string
+          minLength: 1
+          description: Digest-pinned OCI container image reference (`<registry>/<repo>@sha256:<64-hex>`) with an explicit registry hostname.
+        entrypoint:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+          description: Non-empty container entrypoint arguments executed inside the plugin container.
+        parametersJson:
+          type: string
+          default: '{}'
+          description: JSON object string passed to the plugin at runtime.
+        privileged:
+          type: boolean
+          default: false
+          description: Whether the plugin container runs in privileged mode.
+        hostAccessFull:
+          type: boolean
+          default: false
+          description: Whether the plugin container mounts the host root filesystem read-write. Requires `privileged` to be `true`.
+    MachineValidationTest:
+      type: object
+      title: MachineValidationTest
+      description: Machine validation test or immutable OCI plugin revision
+      examples:
+        - testId: forge_DcgmFullPlugin
+          name: DcgmFullPlugin
+          description: Full DCGM diagnostic OCI plugin
+          contexts:
+            - OnDemand
+          imgName: null
+          executeInHost: null
+          containerArg: null
+          command: /usr/local/bin/dcgm-plugin
+          args: ''
+          extraErrFile: null
+          externalConfigFile: null
+          preCondition: null
+          timeout: 3600
+          extraOutputFile: null
+          version: V1-T1700000000000000
+          supportedPlatforms:
+            - GB200
+          modifiedBy: User
+          verified: true
+          readOnly: false
+          customTags:
+            - gpu
+          components:
+            - GPU
+          lastModifiedAt: '2026-08-03T20:00:00Z'
+          isEnabled: true
+          plugin:
+            type: container
+            containerPluginAdapter: dcgm
+            image: nvcr.io/nvidia/dcgm-plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            entrypoint:
+              - /usr/local/bin/dcgm-plugin
+              - run
+            parametersJson: '{"level":3}'
+            privileged: true
+            hostAccessFull: false
+          fullHostApproved: false
+      required:
+        - testId
+        - name
+        - description
+        - contexts
+        - imgName
+        - executeInHost
+        - containerArg
+        - command
+        - args
+        - extraErrFile
+        - externalConfigFile
+        - preCondition
+        - timeout
+        - extraOutputFile
+        - version
+        - supportedPlatforms
+        - modifiedBy
+        - verified
+        - readOnly
+        - customTags
+        - components
+        - lastModifiedAt
+        - isEnabled
+        - plugin
+        - fullHostApproved
+      properties:
+        testId:
+          type: string
+          description: Identifier of the Machine validation test.
+        name:
+          type: string
+          description: Name of the Machine validation test.
+        description:
+          type:
+            - string
+            - 'null'
+          description: Description of the validation test, or null when unset.
+        contexts:
+          type: array
+          items:
+            type: string
+          description: Validation contexts in which this test revision is eligible to run.
+        imgName:
+          type:
+            - string
+            - 'null'
+          description: Legacy container image name for non-plugin tests, or null when unset.
+        executeInHost:
+          type:
+            - boolean
+            - 'null'
+          description: Whether a legacy test executes directly in the host namespace, or null when unset.
+        containerArg:
+          type:
+            - string
+            - 'null'
+          description: Legacy container runtime arguments, or null when unset.
+        command:
+          type: string
+          description: Primary command or plugin entrypoint executable.
+        args:
+          type: string
+          description: Command arguments for legacy tests, or empty for OCI plugin revisions.
+        extraErrFile:
+          type:
+            - string
+            - 'null'
+          description: Optional legacy extra stderr file path, or null when unset.
+        externalConfigFile:
+          type:
+            - string
+            - 'null'
+          description: Optional legacy external configuration file name, or null when unset.
+        preCondition:
+          type:
+            - string
+            - 'null'
+          description: Optional pre-condition expression, or null when unset.
+        timeout:
+          type:
+            - integer
+            - 'null'
+          format: int64
+          description: Per-test execution timeout in seconds, or null when using the default timeout.
+        extraOutputFile:
+          type:
+            - string
+            - 'null'
+          description: Optional legacy extra stdout file path, or null when unset.
+        version:
+          type: string
+          description: Immutable config version identifier (`V<n>-T<epoch_micros>`).
+        supportedPlatforms:
+          type: array
+          items:
+            type: string
+          description: Hardware platforms supported by this test revision.
+        modifiedBy:
+          type: string
+          description: Principal category that last modified this test revision.
+        verified:
+          type: boolean
+          description: Whether this test revision has been verified by a Provider Administrator.
+        readOnly:
+          type: boolean
+          description: Whether this test revision is marked read-only.
+        customTags:
+          type: array
+          items:
+            type: string
+          description: Custom tags attached to this test revision for filtering and selection.
+        components:
+          type: array
+          items:
+            type: string
+          description: Hardware components exercised by this test revision.
+        lastModifiedAt:
+          type: string
+          description: Timestamp string recording when this test revision was created or modified.
+        isEnabled:
+          type: boolean
+          description: Whether this test revision is enabled for selection in validation runs.
+        plugin:
+          oneOf:
+            - $ref: '#/components/schemas/MachineValidationPlugin'
+            - type: 'null'
+          description: OCI container plugin configuration, or null for legacy non-plugin tests.
+        fullHostApproved:
+          type: boolean
+          description: Whether full host root filesystem access has been approved for this revision.
+    MachineValidationTestCreateRequest:
+      type: object
+      title: MachineValidationTestCreateRequest
+      description: Request to create an immutable OCI plugin revision for Machine validation
+      examples:
+        - siteId: 10000000-0000-4000-8000-000000000001
+          name: DcgmFullPlugin
+          description: Full DCGM diagnostic OCI plugin
+          contexts:
+            - OnDemand
+          timeout: 3600
+          supportedPlatforms:
+            - GB200
+          readOnly: false
+          customTags:
+            - gpu
+          components:
+            - GPU
+          plugin:
+            type: container
+            containerPluginAdapter: dcgm
+            image: nvcr.io/nvidia/dcgm-plugin@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            entrypoint:
+              - /usr/local/bin/dcgm-plugin
+              - run
+            parametersJson: '{"level":3}'
+            privileged: true
+            hostAccessFull: false
+      required:
+        - siteId
+        - name
+        - plugin
+      properties:
+        siteId:
+          type: string
+          format: uuid
+          description: ID of the Site where the plugin revision will be registered.
+        name:
+          type: string
+          minLength: 1
+          description: Name of the Machine validation test (`forge_<name>` becomes its `testId` on Site).
+        description:
+          type: string
+          description: Optional human-readable description of the plugin revision.
+        contexts:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: Validation contexts in which this revision may run. Defaults to `["OnDemand"]` when omitted.
+        timeout:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 86400
+          description: Optional per-test execution timeout in seconds (`1` to `86400`).
+        supportedPlatforms:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: Optional list of supported hardware platform names.
+        readOnly:
+          type: boolean
+          default: false
+          description: Whether the created revision is marked read-only.
+        customTags:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: Optional custom tags for selecting this test in validation runs.
+        components:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: Optional list of hardware components exercised by this test.
+        plugin:
+          $ref: '#/components/schemas/MachineValidationPluginCreateRequest'
+    MachineValidationTestUpdateRequest:
+      type: object
+      title: MachineValidationTestUpdateRequest
+      description: Request to enable or disable a Machine validation test revision
+      examples:
+        - siteId: 10000000-0000-4000-8000-000000000001
+          isEnabled: true
+      required:
+        - siteId
+        - isEnabled
+      properties:
+        siteId:
+          type: string
+          format: uuid
+          description: ID of the Site that owns the Machine validation test revision.
+        isEnabled:
+          type: boolean
+          description: Whether the target test revision should be enabled (`true`) or disabled (`false`).
+    MachineValidationTestActionRequest:
+      type: object
+      title: MachineValidationTestActionRequest
+      description: Site-scoped action request for verifying or approving a Machine validation test revision
+      examples:
+        - siteId: 10000000-0000-4000-8000-000000000001
+      required:
+        - siteId
+      properties:
+        siteId:
+          type: string
+          format: uuid
+          description: ID of the Site that owns the Machine validation test revision.
+    MachineValidationRunItem:
+      type: object
+      title: MachineValidationRunItem
+      description: Planned test execution item within a Machine validation run
+      examples:
+        - runItemId: 30000000-0000-4000-8000-000000000001
+          validationId: 20000000-0000-4000-8000-000000000001
+          machineId: fm100htes3rn1npvbtm5qd57dkilaag7ljugl1llmm7rfuq1ov50i0rpl30
+          testId: forge_DcgmFullPlugin
+          testVersion: V1-T1700000000000000
+          orderIndex: 0
+          state: Succeeded
+          latestAttemptId: 40000000-0000-4000-8000-000000000001
+          startedAt: '2026-08-03T20:00:05Z'
+          finishedAt: '2026-08-03T20:05:05Z'
+          exitCode: 0
+          summary: All GPU checks passed
+      required:
+        - runItemId
+        - validationId
+        - machineId
+        - testId
+        - testVersion
+        - orderIndex
+        - state
+        - latestAttemptId
+        - startedAt
+        - finishedAt
+        - exitCode
+        - summary
+      properties:
+        runItemId:
+          type: string
+          format: uuid
+          description: ID of the Machine validation run item.
+        validationId:
+          type: string
+          format: uuid
+          description: ID of the parent Machine validation run.
+        machineId:
+          type: string
+          description: ID of the validated Machine.
+        testId:
+          type: string
+          description: Identifier of the validation test scheduled by this item.
+        testVersion:
+          type: string
+          description: Pinned config version of the validation test scheduled by this item.
+        orderIndex:
+          type: integer
+          format: int32
+          description: Zero-based execution order index of this item within the validation run.
+        state:
+          $ref: '#/components/schemas/MachineValidationExecutionState'
+        latestAttemptId:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: ID of the most recent execution attempt for this run item, or null before the first attempt starts.
+        startedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Time the run item started executing, or null before execution starts.
+        finishedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Time the run item finished executing, or null while pending or running.
+        exitCode:
+          type:
+            - integer
+            - 'null'
+          format: int32
+          description: Exit code from the latest completed attempt, or null before completion.
+        summary:
+          type:
+            - string
+            - 'null'
+          description: Outcome summary from the latest attempt, or null when unset.
+    MachineValidationAttempt:
+      type: object
+      title: MachineValidationAttempt
+      description: Single execution attempt of a Machine validation run item
+      examples:
+        - attemptId: 40000000-0000-4000-8000-000000000001
+          runItemId: 30000000-0000-4000-8000-000000000001
+          attemptNumber: 1
+          state: Succeeded
+          startedAt: '2026-08-03T20:00:05Z'
+          finishedAt: '2026-08-03T20:05:05Z'
+          exitCode: 0
+          summary: All GPU checks passed
+          detailJson: '{"gpuCount":8}'
+      required:
+        - attemptId
+        - runItemId
+        - attemptNumber
+        - state
+        - startedAt
+        - finishedAt
+        - exitCode
+        - summary
+        - detailJson
+      properties:
+        attemptId:
+          type: string
+          format: uuid
+          description: ID of the Machine validation attempt.
+        runItemId:
+          type: string
+          format: uuid
+          description: ID of the parent Machine validation run item.
+        attemptNumber:
+          type: integer
+          format: int32
+          description: One-based attempt number within the parent run item.
+        state:
+          $ref: '#/components/schemas/MachineValidationExecutionState'
+        startedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Time the attempt started executing, or null before execution starts.
+        finishedAt:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: Time the attempt finished executing, or null while pending or running.
+        exitCode:
+          type:
+            - integer
+            - 'null'
+          format: int32
+          description: Process or container exit code reported for the attempt, or null before completion.
+        summary:
+          type:
+            - string
+            - 'null'
+          description: Outcome summary reported by the runner, or null when unset.
+        detailJson:
+          type:
+            - string
+            - 'null'
+          description: Structured JSON outcome payload reported by the plugin or runner, or null when unset.
     InfrastructureProvider:
       description: Infrastructure providers own and manage datacenters
       type: object

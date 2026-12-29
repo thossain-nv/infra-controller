@@ -33,6 +33,8 @@ type MachineValidationRun struct {
 	StartTime time.Time `json:"startTime"`
 	// Time the validation run completed, or null while it is active.
 	EndTime NullableTime `json:"endTime"`
+	// Time of the latest heartbeat received from the validation runner, or null when no heartbeat has been recorded.
+	LastHeartbeatAt NullableTime `json:"lastHeartbeatAt,omitempty"`
 	// Name of the validation run.
 	Name string `json:"name"`
 	// Context in which the validation run was created.
@@ -167,6 +169,49 @@ func (o *MachineValidationRun) SetEndTime(v time.Time) {
 	o.EndTime.Set(&v)
 }
 
+// GetLastHeartbeatAt returns the LastHeartbeatAt field value if set, zero value otherwise (both if not set or set to explicit null).
+func (o *MachineValidationRun) GetLastHeartbeatAt() time.Time {
+	if o == nil || IsNil(o.LastHeartbeatAt.Get()) {
+		var ret time.Time
+		return ret
+	}
+	return *o.LastHeartbeatAt.Get()
+}
+
+// GetLastHeartbeatAtOk returns a tuple with the LastHeartbeatAt field value if set, nil otherwise
+// and a boolean to check if the value has been set.
+// NOTE: If the value is an explicit nil, `nil, true` will be returned
+func (o *MachineValidationRun) GetLastHeartbeatAtOk() (*time.Time, bool) {
+	if o == nil {
+		return nil, false
+	}
+	return o.LastHeartbeatAt.Get(), o.LastHeartbeatAt.IsSet()
+}
+
+// HasLastHeartbeatAt returns a boolean if a field has been set.
+func (o *MachineValidationRun) HasLastHeartbeatAt() bool {
+	if o != nil && o.LastHeartbeatAt.IsSet() {
+		return true
+	}
+
+	return false
+}
+
+// SetLastHeartbeatAt gets a reference to the given NullableTime and assigns it to the LastHeartbeatAt field.
+func (o *MachineValidationRun) SetLastHeartbeatAt(v time.Time) {
+	o.LastHeartbeatAt.Set(&v)
+}
+
+// SetLastHeartbeatAtNil sets the value for LastHeartbeatAt to be an explicit nil
+func (o *MachineValidationRun) SetLastHeartbeatAtNil() {
+	o.LastHeartbeatAt.Set(nil)
+}
+
+// UnsetLastHeartbeatAt ensures that no value is present for LastHeartbeatAt, not even an explicit nil
+func (o *MachineValidationRun) UnsetLastHeartbeatAt() {
+	o.LastHeartbeatAt.Unset()
+}
+
 // GetName returns the Name field value
 func (o *MachineValidationRun) GetName() string {
 	if o == nil {
@@ -277,6 +322,9 @@ func (o MachineValidationRun) ToMap() (map[string]interface{}, error) {
 	toSerialize["machineID"] = o.MachineID
 	toSerialize["startTime"] = o.StartTime
 	toSerialize["endTime"] = o.EndTime.Get()
+	if o.LastHeartbeatAt.IsSet() {
+		toSerialize["lastHeartbeatAt"] = o.LastHeartbeatAt.Get()
+	}
 	toSerialize["name"] = o.Name
 	toSerialize["context"] = o.Context
 	toSerialize["status"] = o.Status

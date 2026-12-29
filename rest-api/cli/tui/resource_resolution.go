@@ -108,6 +108,22 @@ func GeneratedPathResourceDescriptor(commandName, parameter string) GeneratedRes
 	case strings.HasPrefix(commandName, "machine ") && parameter == "chassisId":
 		descriptor.ResourceType = "machine-chassis"
 		descriptor.ParentParameter = "machineId"
+	case strings.HasPrefix(commandName, "machine validation tests ") && parameter == "testId":
+		descriptor.ResourceType = "machine-validation-test"
+		descriptor.ScopeParameter = "siteId"
+	case strings.HasPrefix(commandName, "machine validation tests ") && parameter == "version":
+		descriptor.ResourceType = "machine-validation-test-version"
+		descriptor.ParentParameter = "testId"
+		descriptor.ScopeParameter = "siteId"
+	case strings.HasPrefix(commandName, "machine validation ") && parameter == "validationId":
+		descriptor.ResourceType = "machine-validation-run"
+		descriptor.ParentParameter = "machineId"
+	case strings.HasPrefix(commandName, "machine validation ") && parameter == "runItemId":
+		descriptor.ResourceType = "machine-validation-run-item"
+		descriptor.ParentParameter = "validationId"
+	case strings.HasPrefix(commandName, "machine validation ") && parameter == "attemptId":
+		descriptor.ResourceType = "machine-validation-attempt"
+		descriptor.ParentParameter = "runItemId"
 	}
 
 	if descriptor.ResourceType == "rule" || descriptor.ResourceType == "task-run" || descriptor.ResourceType == "domain" || descriptor.ResourceType == "dpu-machine" {
@@ -192,15 +208,16 @@ func (s *Session) ResolveGeneratedResource(
 }
 
 // matchingGeneratedResourceItems matches value against item IDs, then names.
-// NVLink domain IDs and configured routing profile names are case-sensitive;
-// other resources match case-insensitively.
+// NVLink domain IDs, configured routing profile names and Machine validation
+// test identifiers/versions are case-sensitive; other resources match case-insensitively.
 func matchingGeneratedResourceItems(
 	descriptor GeneratedResourceDescriptor,
 	items []NamedItem,
 	value string,
 ) []NamedItem {
 	equal := strings.EqualFold
-	if descriptor.ResourceType == "domain" || descriptor.ResourceType == "site-routing-profile-definition" {
+	switch descriptor.ResourceType {
+	case "domain", "site-routing-profile-definition", "machine-validation-test", "machine-validation-test-version":
 		equal = func(a, b string) bool { return a == b }
 	}
 	var idMatches []NamedItem
@@ -314,6 +331,63 @@ func (s *Session) GeneratedResourceItems(
 			return nil, true, fmt.Errorf("siteId must be resolved before DPU machines")
 		}
 		items, err := s.fetchDPUMachinesForSite(ctx, siteID)
+		return items, true, err
+	case "machine-validation-test":
+		siteID := strings.TrimSpace(resolvedValues[descriptor.ScopeParameter])
+		if siteID == "" {
+			siteID = strings.TrimSpace(s.Scope.SiteID)
+		}
+		if siteID == "" {
+			return nil, true, fmt.Errorf("siteId must be resolved before machine validation tests")
+		}
+		items, err := s.fetchMachineValidationTestsForSite(ctx, siteID)
+		return items, true, err
+	case "machine-validation-test-version":
+		testID, err := requiredResolvedValue(descriptor, resolvedValues)
+		if err != nil {
+			return nil, true, err
+		}
+		siteID := strings.TrimSpace(resolvedValues[descriptor.ScopeParameter])
+		if siteID == "" {
+			siteID = strings.TrimSpace(s.Scope.SiteID)
+		}
+		if siteID == "" {
+			return nil, true, fmt.Errorf("siteId must be resolved before machine validation test versions")
+		}
+		items, err := s.fetchMachineValidationTestVersions(ctx, siteID, testID)
+		return items, true, err
+	case "machine-validation-run":
+		machineID, err := requiredResolvedValue(descriptor, resolvedValues)
+		if err != nil {
+			return nil, true, err
+		}
+		items, err := s.fetchMachineValidationRuns(ctx, machineID)
+		return items, true, err
+	case "machine-validation-run-item":
+		validationID, err := requiredResolvedValue(descriptor, resolvedValues)
+		if err != nil {
+			return nil, true, err
+		}
+		machineID := strings.TrimSpace(resolvedValues["machineId"])
+		if machineID == "" {
+			return nil, true, fmt.Errorf("machineId must be resolved before machine-validation-run-item")
+		}
+		items, err := s.fetchMachineValidationRunItems(ctx, machineID, validationID)
+		return items, true, err
+	case "machine-validation-attempt":
+		runItemID, err := requiredResolvedValue(descriptor, resolvedValues)
+		if err != nil {
+			return nil, true, err
+		}
+		machineID := strings.TrimSpace(resolvedValues["machineId"])
+		if machineID == "" {
+			return nil, true, fmt.Errorf("machineId must be resolved before machine-validation-attempt")
+		}
+		validationID := strings.TrimSpace(resolvedValues["validationId"])
+		if validationID == "" {
+			return nil, true, fmt.Errorf("validationId must be resolved before machine-validation-attempt")
+		}
+		items, err := s.fetchMachineValidationAttempts(ctx, machineID, validationID, runItemID)
 		return items, true, err
 	default:
 		if s.Resolver == nil || !s.Resolver.HasFetcher(descriptor.ResourceType) {
@@ -709,4 +783,197 @@ func stringSlice(value interface{}) []string {
 		}
 	}
 	return result
+}
+
+func machineValidationTestStatus(test map[string]interface{}) string {
+	enabled, _ := test["isEnabled"].(bool)
+	verified, _ := test["verified"].(bool)
+	switch {
+	case enabled:
+		return "Enabled"
+	case verified:
+		return "Verified"
+	default:
+		return "Disabled"
+	}
+}
+
+func (s *Session) fetchMachineValidationTests(ctx context.Context) ([]NamedItem, error) {
+	siteID := strings.TrimSpace(s.Scope.SiteID)
+	if siteID == "" {
+		return nil, fmt.Errorf("siteId must be resolved before machine validation tests")
+	}
+	return s.fetchMachineValidationTestsForSite(ctx, siteID)
+}
+
+func (s *Session) fetchMachineValidationTestsForSite(ctx context.Context, siteID string) ([]NamedItem, error) {
+	tests, err := s.fetchAll(ctx, apiPath(s, "machine/validation/test"), map[string]string{"siteId": siteID})
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(tests))
+	items := make([]NamedItem, 0, len(tests))
+	for _, test := range tests {
+		testID := strings.TrimSpace(str(test, "testId"))
+		if testID == "" {
+			continue
+		}
+		if _, ok := seen[testID]; ok {
+			continue
+		}
+		seen[testID] = struct{}{}
+		name := strings.TrimSpace(str(test, "name"))
+		if name == "" {
+			name = testID
+		}
+		items = append(items, NamedItem{
+			Name:   name,
+			ID:     testID,
+			Status: machineValidationTestStatus(test),
+			Extra:  map[string]string{"siteId": siteID},
+			Raw:    test,
+		})
+	}
+	return items, nil
+}
+
+func (s *Session) fetchMachineValidationTestVersions(ctx context.Context, siteID, testID string) ([]NamedItem, error) {
+	revisions, err := s.fetchAll(
+		ctx,
+		apiPath(s, "machine/validation/test/"+url.PathEscape(testID)+"/version"),
+		map[string]string{"siteId": siteID},
+	)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(revisions))
+	items := make([]NamedItem, 0, len(revisions))
+	for _, revision := range revisions {
+		version := strings.TrimSpace(str(revision, "version"))
+		if version == "" {
+			continue
+		}
+		if _, ok := seen[version]; ok {
+			continue
+		}
+		seen[version] = struct{}{}
+		items = append(items, NamedItem{
+			Name:   version,
+			ID:     version,
+			Status: machineValidationTestStatus(revision),
+			Extra:  map[string]string{"siteId": siteID, "testId": testID},
+			Raw:    revision,
+		})
+	}
+	return items, nil
+}
+
+func (s *Session) fetchMachineValidationRuns(ctx context.Context, machineID string) ([]NamedItem, error) {
+	raw, _, err := s.Client.DoWithContext(
+		ctx,
+		"GET",
+		apiPath(s, "machine/"+url.PathEscape(machineID)+"/validation/run"),
+		nil,
+		nil,
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	var runs []map[string]interface{}
+	if err := json.Unmarshal(raw, &runs); err != nil {
+		return nil, fmt.Errorf("parsing machine validation runs: %w", err)
+	}
+	items := make([]NamedItem, 0, len(runs))
+	for _, run := range runs {
+		validationID := strings.TrimSpace(str(run, "validationID"))
+		if validationID == "" {
+			continue
+		}
+		name := strings.TrimSpace(str(run, "name"))
+		if name == "" {
+			name = validationID
+		}
+		items = append(items, NamedItem{
+			Name:   name,
+			ID:     validationID,
+			Status: nestedString(run, "status", "state"),
+			Extra:  map[string]string{"machineId": machineID},
+			Raw:    run,
+		})
+	}
+	return items, nil
+}
+
+func (s *Session) fetchMachineValidationRunItems(ctx context.Context, machineID, validationID string) ([]NamedItem, error) {
+	runItems, err := s.fetchAll(
+		ctx,
+		apiPath(s, "machine/"+url.PathEscape(machineID)+"/validation/run/"+url.PathEscape(validationID)+"/item"),
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]NamedItem, 0, len(runItems))
+	for _, runItem := range runItems {
+		runItemID := strings.TrimSpace(str(runItem, "runItemId"))
+		if runItemID == "" {
+			continue
+		}
+		testID := strings.TrimSpace(str(runItem, "testId"))
+		testVersion := strings.TrimSpace(str(runItem, "testVersion"))
+		name := runItemID
+		if testID != "" && testVersion != "" {
+			name = testID + "@" + testVersion
+		} else if testID != "" {
+			name = testID
+		}
+		items = append(items, NamedItem{
+			Name:   name,
+			ID:     runItemID,
+			Status: str(runItem, "state"),
+			Extra:  map[string]string{"machineId": machineID, "validationId": validationID},
+			Raw:    runItem,
+		})
+	}
+	return items, nil
+}
+
+func (s *Session) fetchMachineValidationAttempts(ctx context.Context, machineID, validationID, runItemID string) ([]NamedItem, error) {
+	attempts, err := s.fetchAll(
+		ctx,
+		apiPath(
+			s,
+			"machine/"+url.PathEscape(machineID)+
+				"/validation/run/"+url.PathEscape(validationID)+
+				"/item/"+url.PathEscape(runItemID)+"/attempt",
+		),
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]NamedItem, 0, len(attempts))
+	for _, attempt := range attempts {
+		attemptID := strings.TrimSpace(str(attempt, "attemptId"))
+		if attemptID == "" {
+			continue
+		}
+		name := attemptID
+		if number, ok := attempt["attemptNumber"].(float64); ok && number >= 1 {
+			name = fmt.Sprintf("attempt-%d", int(number))
+		}
+		items = append(items, NamedItem{
+			Name:   name,
+			ID:     attemptID,
+			Status: str(attempt, "state"),
+			Extra: map[string]string{
+				"machineId":    machineID,
+				"validationId": validationID,
+				"runItemId":    runItemID,
+			},
+			Raw: attempt,
+		})
+	}
+	return items, nil
 }

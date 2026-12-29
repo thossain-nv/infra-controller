@@ -4,69 +4,253 @@
 package model
 
 import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/NVIDIA/infra-controller/rest-api/api/pkg/api/model/util"
+	cutil "github.com/NVIDIA/infra-controller/rest-api/common/pkg/util"
 	corev1 "github.com/NVIDIA/infra-controller/rest-api/proto/core/gen/v1"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
+	validationis "github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
-// APIMachineValidationTest data structure to capture MachineValidation test
-type APIMachineValidationTest struct {
-	// TestID id of the test
-	TestID string `json:"testID"`
-	// Name test name
-	Name string `json:"name"`
-	// Description test description
-	Description string `json:"description"`
-	// Contexts list of test contexts
-	Contexts []string `json:"contexts"`
-	// ImgName test container image name
-	ContainerImgName string `json:"containerImgName"`
-	// IsExecuteInHost indicates to run test command using chroot in case of container
-	IsExecuteInHost bool `json:"isExecuteInHost"`
-	// ContainerArgs test container arguments
-	ContainerArgs string `json:"containerArgs"`
-	// Command test command
-	Command string `json:"command"`
-	// Args test arguments
-	Args string `json:"args"`
-	// ExtraErrFile test command error output file
-	ExtraErrFile string `json:"extraErrFile"`
-	// ExternalConfigFile test external configuration file
-	ExternalConfigFile string `json:"externalConfigFile"`
-	// PreCondition test pre-condition
-	PreCondition string `json:"preCondition"`
-	// Timeout test timeout in seconds (default 7200)
-	Timeout int64 `json:"timeout"`
-	// ExtraOutputFile test command standard output file
-	ExtraOutputFile string `json:"extraOutputFile"`
-	// Version test version
-	Version string `json:"version"`
-	// SupportedPlatforms list of supported platform for a test
-	SupportedPlatforms []string `json:"supportedPlatforms"`
-	// ModifiedBy user that last modified test
-	ModifiedBy string `json:"modifiedBy"`
-	// IsVerified indicates if test verified or not
-	IsVerified bool `json:"isVerified"`
-	// ReadOnly indicates if the test is read-ony or not
-	IsReadOnly bool `json:"isReadOnly"`
-	// CustomTags list of custom tags for test
-	CustomTags []string `json:"customTags"`
-	// Components list of system components for test
-	Components []string `json:"components"`
-	// LastModifiedAt last time test modified
-	LastModifiedAt string `json:"lastModifiedAt"`
-	// IsEnabled indicates if test is enabled or not
-	IsEnabled bool `json:"isEnabled"`
+const (
+	// MachineValidationPluginTypeContainer is the OCI container plugin implementation type.
+	MachineValidationPluginTypeContainer = "container"
+	// MachineValidationPluginMaxTimeoutSeconds bounds plugin execution timeout to 24 hours.
+	MachineValidationPluginMaxTimeoutSeconds int64 = 24 * 60 * 60
+	// MachineValidationDefaultContext is used when a plugin revision omits contexts.
+	MachineValidationDefaultContext = "OnDemand"
+)
+
+// APIMachineValidationExecutionState represents the lifecycle state of a validation run item or attempt.
+type APIMachineValidationExecutionState string
+
+const (
+	MachineValidationExecutionPending APIMachineValidationExecutionState = "Pending"
+	MachineValidationExecutionRunning APIMachineValidationExecutionState = "Running"
+	MachineValidationExecutionSuccess APIMachineValidationExecutionState = "Success"
+	MachineValidationExecutionSkipped APIMachineValidationExecutionState = "Skipped"
+	MachineValidationExecutionFailed  APIMachineValidationExecutionState = "Failed"
+)
+
+func nonNilStringSlice(values []string) []string {
+	if len(values) == 0 {
+		return []string{}
+	}
+	return append([]string(nil), values...)
 }
 
+// APIMachineValidationPlugin represents an immutable OCI plugin definition on a test revision or run item.
+type APIMachineValidationPlugin struct {
+	Type                   string   `json:"type"`
+	ContainerPluginAdapter *string  `json:"containerPluginAdapter"`
+	Image                  string   `json:"image"`
+	Entrypoint             []string `json:"entrypoint"`
+	ParametersJSON         string   `json:"parametersJson"`
+	Privileged             bool     `json:"privileged"`
+	HostAccessFull         bool     `json:"hostAccessFull"`
+}
+
+// NewAPIMachineValidationPlugin converts a Core MachineValidationPlugin message to the REST model.
+func NewAPIMachineValidationPlugin(proto *corev1.MachineValidationPlugin) *APIMachineValidationPlugin {
+	if proto == nil {
+		return nil
+	}
+	pluginType := proto.GetType()
+	if pluginType == "" {
+		pluginType = MachineValidationPluginTypeContainer
+	}
+	var adapter *string
+	if proto.ContainerPluginAdapter != nil {
+		adapter = cutil.GetPtr(proto.GetContainerPluginAdapter())
+	}
+	return &APIMachineValidationPlugin{
+		Type:                   pluginType,
+		ContainerPluginAdapter: adapter,
+		Image:                  proto.GetImage(),
+		Entrypoint:             nonNilStringSlice(proto.GetEntrypoint()),
+		ParametersJSON:         proto.GetParametersJson(),
+		Privileged:             proto.GetPrivileged(),
+		HostAccessFull:         proto.GetHostAccessFull(),
+	}
+}
+
+// APIMachineValidationPluginCreateRequest describes the OCI plugin configuration for a new plugin revision.
+type APIMachineValidationPluginCreateRequest struct {
+	Type                   *string  `json:"type"`
+	ContainerPluginAdapter *string  `json:"containerPluginAdapter"`
+	Image                  string   `json:"image"`
+	Entrypoint             []string `json:"entrypoint"`
+	ParametersJSON         *string  `json:"parametersJson"`
+	Privileged             *bool    `json:"privileged"`
+	HostAccessFull         *bool    `json:"hostAccessFull"`
+}
+
+func validatePluginImage(value interface{}) error {
+	image, ok := value.(string)
+	if !ok {
+		return errors.New("must be a string")
+	}
+	if image == "" {
+		return nil
+	}
+	namePart, digestPart, hasDigest := strings.Cut(image, "@")
+	if !hasDigest {
+		return errors.New("must include a SHA256 digest (e.g. registry.example.com/plugin:tag@sha256:<digest>)")
+	}
+	if namePart == "" {
+		return errors.New("image name before '@' must not be empty")
+	}
+	if strings.Contains(digestPart, "@") {
+		return errors.New("must contain a single '@sha256:<digest>' suffix")
+	}
+	hexDigest, hasPrefix := strings.CutPrefix(digestPart, "sha256:")
+	if !hasPrefix {
+		return errors.New("digest must use the 'sha256:' algorithm prefix")
+	}
+	decoded, err := hex.DecodeString(hexDigest)
+	if err != nil {
+		return errors.New("digest must be valid hexadecimal")
+	}
+	if len(decoded) != 32 {
+		return errors.New("SHA256 digest must decode to 32 bytes")
+	}
+	registry, _, hasSlash := strings.Cut(namePart, "/")
+	if !hasSlash || (!strings.Contains(registry, ".") && !strings.Contains(registry, ":") && registry != "localhost") {
+		return errors.New("must include an explicit registry hostname")
+	}
+	return nil
+}
+
+func validatePluginParametersJSON(value interface{}) error {
+	rawPtr, ok := value.(*string)
+	if !ok || rawPtr == nil || *rawPtr == "" {
+		return nil
+	}
+	var parsed map[string]interface{}
+	err := json.Unmarshal([]byte(*rawPtr), &parsed)
+	if err != nil || parsed == nil {
+		return errors.New("must be a valid JSON object")
+	}
+	return nil
+}
+
+func validateNonBlankOptionalString(value interface{}) error {
+	strPtr, ok := value.(*string)
+	if !ok || strPtr == nil {
+		return nil
+	}
+	if strings.TrimSpace(*strPtr) == "" {
+		return errors.New("must not be empty")
+	}
+	return nil
+}
+
+func (p APIMachineValidationPluginCreateRequest) validateHostAccessFull(_ interface{}) error {
+	if p.HostAccessFull != nil && *p.HostAccessFull && (p.Privileged == nil || !*p.Privileged) {
+		return errors.New("full host access requires privileged plugin execution")
+	}
+	return nil
+}
+
+// Validate checks the OCI plugin fields before converting to the Core protobuf.
+func (p APIMachineValidationPluginCreateRequest) Validate() error {
+	return validation.ValidateStruct(&p,
+		validation.Field(&p.Type,
+			validation.When(p.Type != nil && *p.Type != "",
+				validation.In(MachineValidationPluginTypeContainer).Error("must be container"))),
+		validation.Field(&p.ContainerPluginAdapter,
+			validation.By(validateNonBlankOptionalString)),
+		validation.Field(&p.Image,
+			validation.Required.Error(validationErrorValueRequired),
+			validation.By(validatePluginImage)),
+		validation.Field(&p.Entrypoint,
+			validation.Required.Error(validationErrorValueRequired),
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&p.ParametersJSON,
+			validation.By(validatePluginParametersJSON)),
+		validation.Field(&p.HostAccessFull,
+			validation.By(p.validateHostAccessFull)),
+	)
+}
+
+// ToProto converts the validated plugin request into a Core MachineValidationPlugin message.
+func (p APIMachineValidationPluginCreateRequest) ToProto() *corev1.MachineValidationPlugin {
+	pluginType := MachineValidationPluginTypeContainer
+	if p.Type != nil && *p.Type != "" {
+		pluginType = *p.Type
+	}
+	parametersJSON := "{}"
+	if p.ParametersJSON != nil && *p.ParametersJSON != "" {
+		parametersJSON = *p.ParametersJSON
+	}
+	privileged := false
+	if p.Privileged != nil {
+		privileged = *p.Privileged
+	}
+	hostAccessFull := false
+	if p.HostAccessFull != nil {
+		hostAccessFull = *p.HostAccessFull
+	}
+	var adapter *string
+	if p.ContainerPluginAdapter != nil {
+		adapter = cutil.GetPtr(*p.ContainerPluginAdapter)
+	}
+	return &corev1.MachineValidationPlugin{
+		Type:                   pluginType,
+		ContainerPluginAdapter: adapter,
+		Image:                  p.Image,
+		Entrypoint:             append([]string(nil), p.Entrypoint...),
+		ParametersJson:         parametersJSON,
+		Privileged:             privileged,
+		HostAccessFull:         hostAccessFull,
+	}
+}
+
+// APIMachineValidationTest captures a Machine Validation test or immutable OCI plugin revision.
+type APIMachineValidationTest struct {
+	TestID             string                      `json:"testID"`
+	Name               string                      `json:"name"`
+	Description        string                      `json:"description"`
+	Contexts           []string                    `json:"contexts"`
+	ContainerImgName   string                      `json:"containerImgName"`
+	IsExecuteInHost    bool                        `json:"isExecuteInHost"`
+	ContainerArgs      string                      `json:"containerArgs"`
+	Command            string                      `json:"command"`
+	Args               string                      `json:"args"`
+	ExtraErrFile       string                      `json:"extraErrFile"`
+	ExternalConfigFile string                      `json:"externalConfigFile"`
+	PreCondition       string                      `json:"preCondition"`
+	Timeout            int64                       `json:"timeout"`
+	ExtraOutputFile    string                      `json:"extraOutputFile"`
+	Version            string                      `json:"version"`
+	SupportedPlatforms []string                    `json:"supportedPlatforms"`
+	ModifiedBy         string                      `json:"modifiedBy"`
+	IsVerified         bool                        `json:"isVerified"`
+	IsReadOnly         bool                        `json:"isReadOnly"`
+	CustomTags         []string                    `json:"customTags"`
+	Components         []string                    `json:"components"`
+	LastModifiedAt     string                      `json:"lastModifiedAt"`
+	IsEnabled          bool                        `json:"isEnabled"`
+	Plugin             *APIMachineValidationPlugin `json:"plugin"`
+	FullHostApproved   bool                        `json:"fullHostApproved"`
+}
+
+// NewAPIMachineValidationTest converts a Core MachineValidationTest message to the REST model.
 func NewAPIMachineValidationTest(proto *corev1.MachineValidationTest) *APIMachineValidationTest {
+	if proto == nil {
+		return nil
+	}
 	return &APIMachineValidationTest{
 		TestID:             proto.GetTestId(),
 		Name:               proto.GetName(),
 		Description:        proto.GetDescription(),
-		Contexts:           proto.GetContexts(),
+		Contexts:           nonNilStringSlice(proto.GetContexts()),
 		ContainerImgName:   proto.GetImgName(),
 		IsExecuteInHost:    proto.GetExecuteInHost(),
 		ContainerArgs:      proto.GetContainerArg(),
@@ -78,58 +262,316 @@ func NewAPIMachineValidationTest(proto *corev1.MachineValidationTest) *APIMachin
 		Timeout:            proto.GetTimeout(),
 		ExtraOutputFile:    proto.GetExtraOutputFile(),
 		Version:            proto.GetVersion(),
-		SupportedPlatforms: proto.GetSupportedPlatforms(),
+		SupportedPlatforms: nonNilStringSlice(proto.GetSupportedPlatforms()),
 		ModifiedBy:         proto.GetModifiedBy(),
 		IsVerified:         proto.GetVerified(),
 		IsReadOnly:         proto.GetReadOnly(),
-		CustomTags:         proto.GetCustomTags(),
-		Components:         proto.GetComponents(),
+		CustomTags:         nonNilStringSlice(proto.GetCustomTags()),
+		Components:         nonNilStringSlice(proto.GetComponents()),
 		LastModifiedAt:     proto.GetLastModifiedAt(),
 		IsEnabled:          proto.GetIsEnabled(),
+		Plugin:             NewAPIMachineValidationPlugin(proto.GetPlugin()),
+		FullHostApproved:   proto.GetFullHostApproved(),
 	}
 }
 
-type APIMachineValidationTestCreateRequest struct {
-	// Name test name
-	Name string `json:"name"`
-	// Command test command
-	Command string `json:"command"`
-	// Args test command arguments
-	Args string `json:"args"`
-	// Description test description
-	Description *string `json:"description"`
-	// Contexts list of contexts for a test
-	Contexts []string `json:"contexts"`
-	// ContainerImgName test container image name
-	ContainerImgName *string `json:"containerImgName"`
-	// ExecuteInHost run test command using chroot in case of container
-	IsExecuteInHost *bool `json:"isExecuteInHost"`
-	// ContainerArgs test container arguments
-	ContainerArgs *string `json:"containerArgs"`
-	// ExtraErrFile test command error output file
-	ExtraErrFile *string `json:"extraErrFile"`
-	// ExternalConfigFile test external configuration file
-	ExternalConfigFile *string `json:"externalConfigFile"`
-	// PreCondition test pre-condition
-	PreCondition *string `json:"preCondition"`
-	// Timeout test command timeout in seconds (default 7200)
-	Timeout *int64 `json:"timeout"`
-	// ExtraOutputFile test command standard output file
-	ExtraOutputFile *string `json:"extraOutputFile"`
-	// SupportedPlatforms list of supported platform for a test
-	SupportedPlatforms []string `json:"supportedPlatforms"`
-	// IsReadOnly indicates if test is read-only or not
-	IsReadOnly *bool `json:"isReadOnly"`
-	// CustomTags list of custom tags for a test
-	CustomTags []string `json:"customTags"`
-	// Components list of system components for a test
-	Components []string `json:"components"`
-	// IsEnabled indicates if test is enabled or not
-	IsEnabled *bool `json:"isEnabled"`
+func parseConfigVersionNumber(version string) (uint64, bool) {
+	trimmed, ok := strings.CutPrefix(version, "V")
+	if !ok {
+		return 0, false
+	}
+	numberPart, _, hasDash := strings.Cut(trimmed, "-")
+	if !hasDash || numberPart == "" {
+		return 0, false
+	}
+	num, err := strconv.ParseUint(numberPart, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return num, true
 }
 
-// Validate ensures that the values passed in request are acceptable
-func (req APIMachineValidationTestCreateRequest) Validate() error {
+// CompareMachineValidationVersion orders Core ConfigVersion strings numerically by revision number,
+// falling back to lexicographical comparison for ties or non-standard version strings.
+func CompareMachineValidationVersion(a string, b string) int {
+	numA, okA := parseConfigVersionNumber(a)
+	numB, okB := parseConfigVersionNumber(b)
+	if okA && okB && numA != numB {
+		if numA < numB {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+// APIMachineValidationTestsGetAllRequest captures query filters for listing Machine Validation tests on a Site.
+type APIMachineValidationTestsGetAllRequest struct {
+	SiteID             string   `query:"siteId"`
+	TestID             *string  `query:"testId"`
+	SupportedPlatforms []string `query:"supportedPlatforms"`
+	Contexts           []string `query:"contexts"`
+	IsReadOnly         *bool    `query:"isReadOnly"`
+	CustomTags         []string `query:"customTags"`
+	IsEnabled          *bool    `query:"isEnabled"`
+	IsVerified         *bool    `query:"isVerified"`
+}
+
+// Validate checks the query parameters for listing Machine Validation tests.
+func (r APIMachineValidationTestsGetAllRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+		validation.Field(&r.TestID,
+			validation.By(validateNonBlankOptionalString)),
+		validation.Field(&r.SupportedPlatforms,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&r.Contexts,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&r.CustomTags,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+	)
+}
+
+// ToProto converts the validated filter into a Core MachineValidationTestsGetRequest.
+func (r APIMachineValidationTestsGetAllRequest) ToProto() *corev1.MachineValidationTestsGetRequest {
+	return &corev1.MachineValidationTestsGetRequest{
+		TestId:             r.TestID,
+		SupportedPlatforms: r.SupportedPlatforms,
+		Contexts:           r.Contexts,
+		ReadOnly:           r.IsReadOnly,
+		CustomTags:         r.CustomTags,
+		IsEnabled:          r.IsEnabled,
+		Verified:           r.IsVerified,
+	}
+}
+
+// APIMachineValidationTestVersionsGetAllRequest captures path and query parameters for listing revisions of a test.
+type APIMachineValidationTestVersionsGetAllRequest struct {
+	TestID     string `json:"-"`
+	SiteID     string `query:"siteId"`
+	IsReadOnly *bool  `query:"isReadOnly"`
+	IsEnabled  *bool  `query:"isEnabled"`
+	IsVerified *bool  `query:"isVerified"`
+}
+
+// Validate checks path and query parameters for listing test revisions.
+func (r APIMachineValidationTestVersionsGetAllRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.TestID,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+	)
+}
+
+// ToProto converts the validated revision filter into a Core MachineValidationTestsGetRequest.
+func (r APIMachineValidationTestVersionsGetAllRequest) ToProto() *corev1.MachineValidationTestsGetRequest {
+	testID := r.TestID
+	return &corev1.MachineValidationTestsGetRequest{
+		TestId:    &testID,
+		ReadOnly:  r.IsReadOnly,
+		IsEnabled: r.IsEnabled,
+		Verified:  r.IsVerified,
+	}
+}
+
+// APIMachineValidationTestGetRequest captures path and query parameters for retrieving one test revision.
+type APIMachineValidationTestGetRequest struct {
+	TestID  string `json:"-"`
+	Version string `json:"-"`
+	SiteID  string `query:"siteId"`
+}
+
+// Validate checks path and query parameters for retrieving a test revision.
+func (r APIMachineValidationTestGetRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.TestID,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.Version,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+	)
+}
+
+// ToProto converts the validated lookup into a Core MachineValidationTestsGetRequest.
+func (r APIMachineValidationTestGetRequest) ToProto() *corev1.MachineValidationTestsGetRequest {
+	testID := r.TestID
+	version := r.Version
+	return &corev1.MachineValidationTestsGetRequest{
+		TestId:  &testID,
+		Version: &version,
+	}
+}
+
+// APIMachineValidationTestCreateRequest creates an immutable OCI plugin revision on a Site.
+type APIMachineValidationTestCreateRequest struct {
+	SiteID             string                                   `json:"siteId"`
+	Name               string                                   `json:"name"`
+	Description        *string                                  `json:"description"`
+	Contexts           []string                                 `json:"contexts"`
+	SupportedPlatforms []string                                 `json:"supportedPlatforms"`
+	CustomTags         []string                                 `json:"customTags"`
+	Components         []string                                 `json:"components"`
+	Timeout            *int64                                   `json:"timeout"`
+	IsReadOnly         *bool                                    `json:"isReadOnly"`
+	Plugin             *APIMachineValidationPluginCreateRequest `json:"plugin"`
+}
+
+// Validate checks the plugin revision creation request before calling Core.
+func (r APIMachineValidationTestCreateRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+		validation.Field(&r.Name,
+			validation.Required.Error(validationErrorStringLength64),
+			validation.By(util.ValidateNameCharacters),
+			validation.Length(2, 64).Error(validationErrorStringLength64)),
+		validation.Field(&r.Description,
+			validation.When(r.Description != nil,
+				validation.Length(0, 1024).Error(validationErrorDescriptionStringLength))),
+		validation.Field(&r.Contexts,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&r.SupportedPlatforms,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&r.CustomTags,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&r.Components,
+			validation.Each(validation.Required.Error(validationErrorValueRequired))),
+		validation.Field(&r.Timeout,
+			validation.When(r.Timeout != nil,
+				validation.Required.Error("must be between 1 and 86400 seconds"),
+				validation.Min(int64(1)).Error("must be between 1 and 86400 seconds"),
+				validation.Max(MachineValidationPluginMaxTimeoutSeconds).Error("must be between 1 and 86400 seconds"))),
+		validation.Field(&r.Plugin,
+			validation.NotNil.Error(validationErrorValueRequired)),
+	)
+}
+
+// ToProto converts the validated creation request into a Core MachineValidationTestAddRequest.
+func (r APIMachineValidationTestCreateRequest) ToProto() *corev1.MachineValidationTestAddRequest {
+	contexts := append([]string(nil), r.Contexts...)
+	if len(contexts) == 0 {
+		contexts = []string{MachineValidationDefaultContext}
+	}
+	var plugin *corev1.MachineValidationPlugin
+	if r.Plugin != nil {
+		plugin = r.Plugin.ToProto()
+	}
+	return &corev1.MachineValidationTestAddRequest{
+		Name:               r.Name,
+		Description:        r.Description,
+		Contexts:           contexts,
+		Timeout:            r.Timeout,
+		SupportedPlatforms: append([]string(nil), r.SupportedPlatforms...),
+		ReadOnly:           r.IsReadOnly,
+		CustomTags:         append([]string(nil), r.CustomTags...),
+		Components:         append([]string(nil), r.Components...),
+		Plugin:             plugin,
+	}
+}
+
+// APIMachineValidationTestUpdateRequest enables or disables one Machine Validation test revision.
+type APIMachineValidationTestUpdateRequest struct {
+	TestID    string `json:"-"`
+	Version   string `json:"-"`
+	SiteID    string `json:"siteId"`
+	IsEnabled *bool  `json:"isEnabled"`
+}
+
+// Validate checks the enable/disable request before calling Core.
+func (r APIMachineValidationTestUpdateRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.TestID,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.Version,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+		validation.Field(&r.IsEnabled,
+			validation.NotNil.Error(validationErrorValueRequired)),
+	)
+}
+
+// ToProto converts the validated enable/disable request into a Core MachineValidationTestEnableDisableTestRequest.
+func (r APIMachineValidationTestUpdateRequest) ToProto() *corev1.MachineValidationTestEnableDisableTestRequest {
+	isEnabled := false
+	if r.IsEnabled != nil {
+		isEnabled = *r.IsEnabled
+	}
+	return &corev1.MachineValidationTestEnableDisableTestRequest{
+		TestId:    r.TestID,
+		Version:   r.Version,
+		IsEnabled: isEnabled,
+	}
+}
+
+// APIMachineValidationTestActionRequest captures the Site scope and path identity for verification or full-host approval.
+type APIMachineValidationTestActionRequest struct {
+	TestID  string `json:"-"`
+	Version string `json:"-"`
+	SiteID  string `json:"siteId"`
+}
+
+// Validate checks the action request before calling Core.
+func (r APIMachineValidationTestActionRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.TestID,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.Version,
+			validation.Required.Error(validationErrorValueRequired)),
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+	)
+}
+
+// ToVerifyProto builds a Core MachineValidationTestVerfiedRequest.
+func (r APIMachineValidationTestActionRequest) ToVerifyProto() *corev1.MachineValidationTestVerfiedRequest {
+	return &corev1.MachineValidationTestVerfiedRequest{
+		TestId:  r.TestID,
+		Version: r.Version,
+	}
+}
+
+// ToApproveFullHostProto builds a Core MachineValidationTestFullHostApprovalRequest.
+func (r APIMachineValidationTestActionRequest) ToApproveFullHostProto() *corev1.MachineValidationTestFullHostApprovalRequest {
+	return &corev1.MachineValidationTestFullHostApprovalRequest{
+		TestId:  r.TestID,
+		Version: r.Version,
+	}
+}
+
+// APILegacyMachineValidationTestCreateRequest retains the deprecated site-scoped creation payload.
+type APILegacyMachineValidationTestCreateRequest struct {
+	Name               string   `json:"name"`
+	Command            string   `json:"command"`
+	Args               string   `json:"args"`
+	Description        *string  `json:"description"`
+	Contexts           []string `json:"contexts"`
+	ContainerImgName   *string  `json:"containerImgName"`
+	IsExecuteInHost    *bool    `json:"isExecuteInHost"`
+	ContainerArgs      *string  `json:"containerArgs"`
+	ExtraErrFile       *string  `json:"extraErrFile"`
+	ExternalConfigFile *string  `json:"externalConfigFile"`
+	PreCondition       *string  `json:"preCondition"`
+	Timeout            *int64   `json:"timeout"`
+	ExtraOutputFile    *string  `json:"extraOutputFile"`
+	SupportedPlatforms []string `json:"supportedPlatforms"`
+	IsReadOnly         *bool    `json:"isReadOnly"`
+	CustomTags         []string `json:"customTags"`
+	Components         []string `json:"components"`
+	IsEnabled          *bool    `json:"isEnabled"`
+}
+
+// Validate checks the deprecated site-scoped creation request.
+func (req APILegacyMachineValidationTestCreateRequest) Validate() error {
 	err := validation.ValidateStruct(&req,
 		validation.Field(&req.Name,
 			validation.Required.Error(validationErrorStringLength64),
@@ -149,7 +591,8 @@ func (req APIMachineValidationTestCreateRequest) Validate() error {
 	return nil
 }
 
-func (req APIMachineValidationTestCreateRequest) ToProto() *corev1.MachineValidationTestAddRequest {
+// ToProto converts the deprecated creation request to a Core MachineValidationTestAddRequest.
+func (req APILegacyMachineValidationTestCreateRequest) ToProto() *corev1.MachineValidationTestAddRequest {
 	return &corev1.MachineValidationTestAddRequest{
 		Name:               req.Name,
 		Command:            req.Command,
@@ -172,46 +615,30 @@ func (req APIMachineValidationTestCreateRequest) ToProto() *corev1.MachineValida
 	}
 }
 
-type APIMachineValidationTestUpdateRequest struct {
-	// Name test name
-	Name *string `json:"name"`
-	// Command test command
-	Command *string `json:"command"`
-	// Args test command arguments
-	Args *string `json:"args"`
-	// Description test description
-	Description *string `json:"description"`
-	// Contexts list of contexts for a test
-	Contexts []string `json:"contexts"`
-	// ContainerImgName test container image name
-	ContainerImgName *string `json:"containerImgName"`
-	// ExecuteInHost run test command using chroot in case of container
-	IsExecuteInHost *bool `json:"isExecuteInHost"`
-	// ContainerArgs test container arguments
-	ContainerArgs *string `json:"containerArgs"`
-	// ExtraErrFile test command error output file
-	ExtraErrFile *string `json:"extraErrFile"`
-	// ExternalConfigFile test external configuration file
-	ExternalConfigFile *string `json:"externalConfigFile"`
-	// PreCondition test pre-condition
-	PreCondition *string `json:"preCondition"`
-	// Timeout test command timeout in seconds (default 7200)
-	Timeout *int64 `json:"timeout"`
-	// ExtraOutputFile test command standard output file
-	ExtraOutputFile *string `json:"extraOutputFile"`
-	// SupportedPlatforms list of supported platform for a test
+// APILegacyMachineValidationTestUpdateRequest retains the deprecated site-scoped update payload.
+type APILegacyMachineValidationTestUpdateRequest struct {
+	Name               *string  `json:"name"`
+	Command            *string  `json:"command"`
+	Args               *string  `json:"args"`
+	Description        *string  `json:"description"`
+	Contexts           []string `json:"contexts"`
+	ContainerImgName   *string  `json:"containerImgName"`
+	IsExecuteInHost    *bool    `json:"isExecuteInHost"`
+	ContainerArgs      *string  `json:"containerArgs"`
+	ExtraErrFile       *string  `json:"extraErrFile"`
+	ExternalConfigFile *string  `json:"externalConfigFile"`
+	PreCondition       *string  `json:"preCondition"`
+	Timeout            *int64   `json:"timeout"`
+	ExtraOutputFile    *string  `json:"extraOutputFile"`
 	SupportedPlatforms []string `json:"supportedPlatforms"`
-	// IsVerified indicates if test verified or not
-	IsVerified *bool `json:"isVerified"`
-	// CustomTags list of custom tags for a test
-	CustomTags []string `json:"customTags"`
-	// Components list of system components for a test
-	Components []string `json:"components"`
-	// IsEnabled indicates if test is enabled or not
-	IsEnabled *bool `json:"isEnabled"`
+	IsVerified         *bool    `json:"isVerified"`
+	CustomTags         []string `json:"customTags"`
+	Components         []string `json:"components"`
+	IsEnabled          *bool    `json:"isEnabled"`
 }
 
-func (req APIMachineValidationTestUpdateRequest) ToProto(testID string, testVersion string) *corev1.MachineValidationTestUpdateRequest {
+// ToProto converts the deprecated update request to a Core MachineValidationTestUpdateRequest.
+func (req APILegacyMachineValidationTestUpdateRequest) ToProto(testID string, testVersion string) *corev1.MachineValidationTestUpdateRequest {
 	return &corev1.MachineValidationTestUpdateRequest{
 		TestId:  testID,
 		Version: testVersion,
@@ -238,22 +665,18 @@ func (req APIMachineValidationTestUpdateRequest) ToProto(testID string, testVers
 	}
 }
 
-type APIMachineValidationTestsFilter struct {
-	// SupportedPlatforms list of supported platform for a test
+// APILegacyMachineValidationTestsFilter retains the deprecated site-scoped filter.
+type APILegacyMachineValidationTestsFilter struct {
 	SupportedPlatforms []string `query:"supportedPlatforms"`
-	// Contexts list of contexts for a test
-	Contexts []string `query:"contexts"`
-	// IsReadOnly indicates if test is read-only or not
-	IsReadOnly *bool `query:"isReadOnly"`
-	// CustomTags list of custom tags for a test
-	CustomTags []string `query:"customTags"`
-	// IsEnabled indicates if test is enabled or not
-	IsEnabled *bool `query:"isEnabled"`
-	// IsVerified indicates if test verified or not
-	IsVerified *bool `query:"isVerified"`
+	Contexts           []string `query:"contexts"`
+	IsReadOnly         *bool    `query:"isReadOnly"`
+	CustomTags         []string `query:"customTags"`
+	IsEnabled          *bool    `query:"isEnabled"`
+	IsVerified         *bool    `query:"isVerified"`
 }
 
-func (filter APIMachineValidationTestsFilter) ToProto() *corev1.MachineValidationTestsGetRequest {
+// ToProto converts the deprecated filter to a Core MachineValidationTestsGetRequest.
+func (filter APILegacyMachineValidationTestsFilter) ToProto() *corev1.MachineValidationTestsGetRequest {
 	return &corev1.MachineValidationTestsGetRequest{
 		SupportedPlatforms: filter.SupportedPlatforms,
 		Contexts:           filter.Contexts,
@@ -279,18 +702,26 @@ type APIMachineValidationResult struct {
 	TestID       string    `json:"testID"`
 }
 
-func NewAPIMachineValidationResult(proto *corev1.MachineValidationResult) *APIMachineValidationResult {
+// NewAPIMachineValidationResult converts a Core MachineValidationResult to the REST model.
+// When includeOutput is false, StdOut and StdErr are left empty so privileged Tenants do not
+// receive unredacted command output.
+func NewAPIMachineValidationResult(proto *corev1.MachineValidationResult, includeOutput bool) *APIMachineValidationResult {
+	if proto == nil {
+		return nil
+	}
 	apio := &APIMachineValidationResult{
 		Name:         proto.GetName(),
 		Description:  proto.GetDescription(),
 		Command:      proto.GetCommand(),
 		Args:         proto.GetArgs(),
-		StdOut:       proto.GetStdOut(),
-		StdErr:       proto.GetStdErr(),
 		Context:      proto.GetContext(),
 		ExitCode:     int(proto.GetExitCode()),
 		ValidationID: proto.GetValidationId().GetValue(),
 		TestID:       proto.GetTestId(),
+	}
+	if includeOutput {
+		apio.StdOut = proto.GetStdOut()
+		apio.StdErr = proto.GetStdErr()
 	}
 	if proto.GetStartTime() != nil {
 		apio.StartTime = proto.GetStartTime().AsTime()
@@ -306,6 +737,7 @@ type APIMachineValidationRun struct {
 	MachineID              string                     `json:"machineID"`
 	StartTime              time.Time                  `json:"startTime"`
 	EndTime                *time.Time                 `json:"endTime"`
+	LastHeartbeatAt        *time.Time                 `json:"lastHeartbeatAt"`
 	Name                   string                     `json:"name"`
 	Context                string                     `json:"context"`
 	Status                 APIMachineValidationStatus `json:"status"`
@@ -329,6 +761,9 @@ type APIMachineValidationStatus struct {
 }
 
 func NewAPIMachineValidationRun(proto *corev1.MachineValidationRun) *APIMachineValidationRun {
+	if proto == nil {
+		return nil
+	}
 	apio := &APIMachineValidationRun{
 		ValidationID: proto.GetValidationId().GetValue(),
 		MachineID:    proto.GetMachineId().GetId(),
@@ -341,6 +776,10 @@ func NewAPIMachineValidationRun(proto *corev1.MachineValidationRun) *APIMachineV
 	if protoEnd := proto.GetEndTime(); protoEnd != nil {
 		endTime := protoEnd.AsTime()
 		apio.EndTime = &endTime
+	}
+	if protoHeartbeat := proto.GetLastHeartbeatAt(); protoHeartbeat != nil {
+		heartbeatTime := protoHeartbeat.AsTime()
+		apio.LastHeartbeatAt = &heartbeatTime
 	}
 	if protoStatus := proto.GetStatus(); protoStatus != nil {
 		apio.Status = APIMachineValidationStatus{
@@ -368,6 +807,150 @@ func NewAPIMachineValidationRun(proto *corev1.MachineValidationRun) *APIMachineV
 	}
 	if protoDuration := proto.GetDurationToComplete(); protoDuration != nil {
 		apio.DurationToCompleteSecs = protoDuration.GetSeconds()
+	}
+	return apio
+}
+
+// APIMachineValidationRunItem represents one planned test execution item within a Machine Validation run.
+type APIMachineValidationRunItem struct {
+	RunItemID              string                             `json:"runItemId"`
+	ValidationID           string                             `json:"validationId"`
+	TestID                 string                             `json:"testId"`
+	TestVersion            *string                            `json:"testVersion"`
+	DisplayName            string                             `json:"displayName"`
+	Context                string                             `json:"context"`
+	Component              *string                            `json:"component"`
+	State                  APIMachineValidationExecutionState `json:"state"`
+	OrderIndex             uint32                             `json:"orderIndex"`
+	Attempt                uint32                             `json:"attempt"`
+	MaxAttempts            uint32                             `json:"maxAttempts"`
+	TimeoutSecs            *int64                             `json:"timeoutSecs"`
+	StartedAt              *time.Time                         `json:"startedAt"`
+	EndedAt                *time.Time                         `json:"endedAt"`
+	LastHeartbeatAt        *time.Time                         `json:"lastHeartbeatAt"`
+	SkipReason             *string                            `json:"skipReason"`
+	FailureReason          *string                            `json:"failureReason"`
+	CurrentAttemptID       *string                            `json:"currentAttemptId"`
+	Plugin                 *APIMachineValidationPlugin        `json:"plugin"`
+	PluginFullHostApproved bool                               `json:"pluginFullHostApproved"`
+}
+
+// NewAPIMachineValidationRunItem converts a Core MachineValidationRunItem message to the REST model.
+func NewAPIMachineValidationRunItem(proto *corev1.MachineValidationRunItem) *APIMachineValidationRunItem {
+	if proto == nil {
+		return nil
+	}
+	apio := &APIMachineValidationRunItem{
+		RunItemID:              proto.GetRunItemId().GetValue(),
+		ValidationID:           proto.GetValidationId().GetValue(),
+		TestID:                 proto.GetTestId(),
+		DisplayName:            proto.GetDisplayName(),
+		Context:                proto.GetContext(),
+		State:                  APIMachineValidationExecutionState(proto.GetState()),
+		OrderIndex:             proto.GetOrderIndex(),
+		Attempt:                proto.GetAttempt(),
+		MaxAttempts:            proto.GetMaxAttempts(),
+		Plugin:                 NewAPIMachineValidationPlugin(proto.GetPlugin()),
+		PluginFullHostApproved: proto.GetPluginFullHostApproved(),
+	}
+	if proto.TestVersion != nil {
+		apio.TestVersion = cutil.GetPtr(proto.GetTestVersion())
+	}
+	if proto.Component != nil {
+		apio.Component = cutil.GetPtr(proto.GetComponent())
+	}
+	if protoTimeout := proto.GetTimeout(); protoTimeout != nil {
+		apio.TimeoutSecs = cutil.GetPtr(protoTimeout.GetSeconds())
+	}
+	if protoStarted := proto.GetStartedAt(); protoStarted != nil {
+		startedAt := protoStarted.AsTime()
+		apio.StartedAt = &startedAt
+	}
+	if protoEnded := proto.GetEndedAt(); protoEnded != nil {
+		endedAt := protoEnded.AsTime()
+		apio.EndedAt = &endedAt
+	}
+	if protoHeartbeat := proto.GetLastHeartbeatAt(); protoHeartbeat != nil {
+		heartbeatAt := protoHeartbeat.AsTime()
+		apio.LastHeartbeatAt = &heartbeatAt
+	}
+	if proto.SkipReason != nil {
+		apio.SkipReason = cutil.GetPtr(proto.GetSkipReason())
+	}
+	if proto.FailureReason != nil {
+		apio.FailureReason = cutil.GetPtr(proto.GetFailureReason())
+	}
+	if currentAttempt := proto.GetCurrentAttemptId(); currentAttempt != nil && currentAttempt.GetValue() != "" {
+		apio.CurrentAttemptID = cutil.GetPtr(currentAttempt.GetValue())
+	}
+	return apio
+}
+
+// APIMachineValidationAttempt represents one execution attempt for a Machine Validation run item.
+type APIMachineValidationAttempt struct {
+	AttemptID             string                             `json:"attemptId"`
+	RunItemID             string                             `json:"runItemId"`
+	AttemptNumber         uint32                             `json:"attemptNumber"`
+	State                 APIMachineValidationExecutionState `json:"state"`
+	Command               *string                            `json:"command"`
+	Args                  *string                            `json:"args"`
+	ContainerImage        *string                            `json:"containerImage"`
+	ExecuteInHost         *bool                              `json:"executeInHost"`
+	ExitCode              *int32                             `json:"exitCode"`
+	FailureClassification *string                            `json:"failureClassification"`
+	StartedAt             *time.Time                         `json:"startedAt"`
+	EndedAt               *time.Time                         `json:"endedAt"`
+	LastHeartbeatAt       *time.Time                         `json:"lastHeartbeatAt"`
+	StdoutSummary         *string                            `json:"stdoutSummary"`
+	StderrSummary         *string                            `json:"stderrSummary"`
+}
+
+// NewAPIMachineValidationAttempt converts a Core MachineValidationAttempt message to the REST model.
+func NewAPIMachineValidationAttempt(proto *corev1.MachineValidationAttempt) *APIMachineValidationAttempt {
+	if proto == nil {
+		return nil
+	}
+	apio := &APIMachineValidationAttempt{
+		AttemptID:     proto.GetAttemptId().GetValue(),
+		RunItemID:     proto.GetRunItemId().GetValue(),
+		AttemptNumber: proto.GetAttemptNumber(),
+		State:         APIMachineValidationExecutionState(proto.GetState()),
+	}
+	if proto.Command != nil {
+		apio.Command = cutil.GetPtr(proto.GetCommand())
+	}
+	if proto.Args != nil {
+		apio.Args = cutil.GetPtr(proto.GetArgs())
+	}
+	if proto.ContainerImage != nil {
+		apio.ContainerImage = cutil.GetPtr(proto.GetContainerImage())
+	}
+	if proto.ExecuteInHost != nil {
+		apio.ExecuteInHost = cutil.GetPtr(proto.GetExecuteInHost())
+	}
+	if proto.ExitCode != nil {
+		apio.ExitCode = cutil.GetPtr(proto.GetExitCode())
+	}
+	if proto.FailureClassification != nil {
+		apio.FailureClassification = cutil.GetPtr(proto.GetFailureClassification())
+	}
+	if protoStarted := proto.GetStartedAt(); protoStarted != nil {
+		startedAt := protoStarted.AsTime()
+		apio.StartedAt = &startedAt
+	}
+	if protoEnded := proto.GetEndedAt(); protoEnded != nil {
+		endedAt := protoEnded.AsTime()
+		apio.EndedAt = &endedAt
+	}
+	if protoHeartbeat := proto.GetLastHeartbeatAt(); protoHeartbeat != nil {
+		heartbeatAt := protoHeartbeat.AsTime()
+		apio.LastHeartbeatAt = &heartbeatAt
+	}
+	if proto.StdoutSummary != nil {
+		apio.StdoutSummary = cutil.GetPtr(proto.GetStdoutSummary())
+	}
+	if proto.StderrSummary != nil {
+		apio.StderrSummary = cutil.GetPtr(proto.GetStderrSummary())
 	}
 	return apio
 }
