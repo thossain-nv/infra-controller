@@ -89,6 +89,9 @@ RESOURCE_OVERRIDES = {
     'machine_validation_run': {
         'no_resource': True,
     },
+    'machine_validation_test_version': {
+        'no_resource': True,
+    },
     'task_run': {
         'no_resource': True,
     },
@@ -287,4 +290,9 @@ SKIP_PATHS = {
     '/v2/org/{org}/nico/machine/{machineId}/power',
     # DPU Extension Service versioned sub-resource
     '/v2/org/{org}/nico/dpu-extension-service/{dpuExtensionServiceId}/version/{version}',
+    # Site-wide Machine validation run listing and immutable plugin revision registration
+    # (machine-scoped runs use /machine/{machineId}/validation/run, and *_test.go filenames
+    # collide with Go test file suffixes in Go builds)
+    '/v2/org/{org}/nico/machine/validation/run',
+    '/v2/org/{org}/nico/machine/validation/test',
 }

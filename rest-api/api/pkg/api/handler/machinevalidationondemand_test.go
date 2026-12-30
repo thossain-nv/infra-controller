@@ -337,48 +337,41 @@ func TestMachineValidationRetrievalHandlers_TenantAccess(t *testing.T) {
 	require.NoError(t, err)
 
 	hbTime := time.Date(2026, 8, 3, 20, 3, 0, 0, time.UTC)
-	siteTemporalClient := &tmocks.Client{}
-	runWorkflow := &tmocks.WorkflowRun{}
-	runWorkflow.On("GetID").Return("wf-runs")
-	runWorkflow.On("Get", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-		out := args.Get(1).(**corev1.MachineValidationRunList)
-		*out = &corev1.MachineValidationRunList{
-			Runs: []*corev1.MachineValidationRun{
-				{
-					ValidationId:    &corev1.MachineValidationId{Value: "val-1"},
-					MachineId:       &corev1.MachineId{Id: machine.ID},
-					LastHeartbeatAt: timestamppb.New(hbTime),
+	siteTemporalClient, _ := mockCoreGRPCProxyClient(t, func(req grpcproxy.Request) (proto.Message, error) {
+		switch req.FullMethod {
+		case corev1.Forge_GetMachineValidationRuns_FullMethodName:
+			return &corev1.MachineValidationRunList{
+				Runs: []*corev1.MachineValidationRun{
+					{
+						ValidationId:    &corev1.MachineValidationId{Value: "val-1"},
+						MachineId:       &corev1.MachineId{Id: machine.ID},
+						LastHeartbeatAt: timestamppb.New(hbTime),
+					},
 				},
-			},
-		}
-	}).Return(nil)
-
-	resWorkflow := &tmocks.WorkflowRun{}
-	resWorkflow.On("GetID").Return("wf-results")
-	resWorkflow.On("Get", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
-		out := args.Get(1).(**corev1.MachineValidationResultList)
-		*out = &corev1.MachineValidationResultList{
-			Results: []*corev1.MachineValidationResult{
-				{
-					ValidationId: &corev1.MachineValidationId{Value: "val-1"},
-					TestId:       cutil.GetPtr("forge_dcgm"),
-					Name:         "dcgm",
-					StdOut:       "raw-stdout",
-					StdErr:       "raw-stderr",
+			}, nil
+		case corev1.Forge_GetMachineValidationResults_FullMethodName:
+			return &corev1.MachineValidationResultList{
+				Results: []*corev1.MachineValidationResult{
+					{
+						ValidationId: &corev1.MachineValidationId{Value: "val-1"},
+						TestId:       cutil.GetPtr("forge_dcgm"),
+						Name:         "dcgm",
+						StdOut:       "raw-stdout",
+						StdErr:       "raw-stderr",
+					},
 				},
-			},
+			}, nil
+		default:
+			t.Fatalf("unexpected Core method %s", req.FullMethod)
+			return nil, nil
 		}
-	}).Return(nil)
-
-	siteTemporalClient.On("ExecuteWorkflow", mock.Anything, mock.Anything, "GetMachineValidationRuns", mock.Anything).Return(runWorkflow, nil)
-	siteTemporalClient.On("ExecuteWorkflow", mock.Anything, mock.Anything, "GetMachineValidationResults", mock.Anything).Return(resWorkflow, nil)
+	})
 
 	scp := sc.NewClientPool(nil)
 	scp.IDClientMap[site.ID.String()] = siteTemporalClient
-	cfg := common.GetTestConfig()
 
-	runsHandler := NewGetAllMachineValidationRunHandler(dbSession, nil, scp, cfg)
-	resultsHandler := NewGetMachineValidationResultsHandler(dbSession, nil, scp, cfg)
+	runsHandler := NewGetAllMachineValidationRunHandler(dbSession, scp)
+	resultsHandler := NewGetMachineValidationResultsHandler(dbSession, scp)
 
 	tests := []struct {
 		desc       string
@@ -985,6 +978,217 @@ func TestMachineValidationExecutionHandlers_Handle(t *testing.T) {
 			assert.Equal(t, tc.wantMethods, gotMethods)
 			if tc.checkBody != nil {
 				tc.checkBody(t, rec)
+			}
+		})
+	}
+}
+
+func TestGetAllMachineValidationRunsHandler_Handle(t *testing.T) {
+	dbSession := common.TestInitDB(t)
+	t.Cleanup(dbSession.Close)
+	common.TestSetupSchema(t, dbSession)
+
+	providerOrg := "site-runs-provider-org"
+	providerUser := common.TestBuildUser(t, dbSession, "site-runs-provider-user", providerOrg, []string{authz.ProviderAdminRole})
+	provider := common.TestBuildInfrastructureProvider(t, dbSession, "SiteRunsProvider", providerOrg, providerUser)
+	site := common.TestBuildSite(t, dbSession, provider, "SiteRunsSite", providerUser)
+	_, err := cdbm.NewSiteDAO(dbSession).Update(context.Background(), nil, cdbm.SiteUpdateInput{
+		SiteID: site.ID,
+		Status: cutil.GetPtr(cdbm.SiteStatusRegistered),
+	})
+	require.NoError(t, err)
+
+	otherOrg := "site-runs-other-org"
+	otherUser := common.TestBuildUser(t, dbSession, "site-runs-other-user", otherOrg, []string{authz.ProviderAdminRole})
+	otherProvider := common.TestBuildInfrastructureProvider(t, dbSession, "OtherSiteRunsProvider", otherOrg, otherUser)
+	otherSite := common.TestBuildSite(t, dbSession, otherProvider, "OtherSiteRunsSite", otherUser)
+	_, err = cdbm.NewSiteDAO(dbSession).Update(context.Background(), nil, cdbm.SiteUpdateInput{
+		SiteID: otherSite.ID,
+		Status: cutil.GetPtr(cdbm.SiteStatusRegistered),
+	})
+	require.NoError(t, err)
+
+	privTenantOrg := "site-runs-priv-tenant-org"
+	privTenantUser := common.TestBuildUser(t, dbSession, "site-runs-priv-tenant-user", privTenantOrg, []string{authz.TenantAdminRole})
+	privTenant := common.TestBuildTenant(t, dbSession, "SiteRunsPrivTenant", privTenantOrg, privTenantUser)
+	_ = common.TestBuildTenantAccount(t, dbSession, provider, &privTenant.ID, privTenantOrg, cdbm.TenantAccountStatusReady, providerUser)
+	testMachineEnableTenantAccountTargetedInstanceCreation(t, dbSession, provider, privTenant.ID)
+
+	unprivTenantOrg := "site-runs-unpriv-tenant-org"
+	unprivTenantUser := common.TestBuildUser(t, dbSession, "site-runs-unpriv-tenant-user", unprivTenantOrg, []string{authz.TenantAdminRole})
+	unprivTenant := common.TestBuildTenant(t, dbSession, "SiteRunsUnprivTenant", unprivTenantOrg, unprivTenantUser)
+	_ = common.TestBuildTenantAccount(t, dbSession, provider, &unprivTenant.ID, unprivTenantOrg, cdbm.TenantAccountStatusReady, providerUser)
+
+	t1 := time.Date(2026, 8, 3, 20, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 8, 3, 21, 0, 0, 0, time.UTC)
+
+	siteClient, calls := mockCoreGRPCProxyClient(t, func(req grpcproxy.Request) (proto.Message, error) {
+		require.Equal(t, corev1.Forge_GetMachineValidationRuns_FullMethodName, req.FullMethod)
+		var coreReq corev1.MachineValidationRunListGetRequest
+		require.NoError(t, protojson.Unmarshal(req.RequestJSON, &coreReq))
+		assert.Nil(t, coreReq.GetMachineId())
+		assert.True(t, coreReq.GetIncludeHistory())
+		return &corev1.MachineValidationRunList{
+			Runs: []*corev1.MachineValidationRun{
+				{
+					ValidationId: &corev1.MachineValidationId{Value: "val-older"},
+					MachineId:    &corev1.MachineId{Id: "machine-a"},
+					StartTime:    timestamppb.New(t1),
+					Context:      cutil.GetPtr("Discovery"),
+					Status: &corev1.MachineValidationStatus{
+						MachineValidationState: &corev1.MachineValidationStatus_Completed{
+							Completed: corev1.MachineValidationCompleted_Success,
+						},
+					},
+				},
+				{
+					ValidationId: &corev1.MachineValidationId{Value: "val-newer-b"},
+					MachineId:    &corev1.MachineId{Id: "machine-b"},
+					StartTime:    timestamppb.New(t2),
+					Context:      cutil.GetPtr("OnDemand"),
+					Status: &corev1.MachineValidationStatus{
+						MachineValidationState: &corev1.MachineValidationStatus_InProgress{},
+					},
+				},
+				{
+					ValidationId: &corev1.MachineValidationId{Value: "val-newer-a"},
+					MachineId:    &corev1.MachineId{Id: "machine-a"},
+					StartTime:    timestamppb.New(t2),
+					Context:      cutil.GetPtr("OnDemand"),
+					Status: &corev1.MachineValidationStatus{
+						MachineValidationState: &corev1.MachineValidationStatus_Completed{
+							Completed: corev1.MachineValidationCompleted_Failed,
+						},
+					},
+				},
+			},
+		}, nil
+	})
+
+	scp := sc.NewClientPool(nil)
+	scp.IDClientMap[site.ID.String()] = siteClient
+	handler := NewGetAllMachineValidationRunsHandler(dbSession, scp)
+
+	tests := []struct {
+		desc       string
+		org        string
+		user       *cdbm.User
+		query      url.Values
+		wantCode   int
+		wantCalled bool
+		wantIDs    []string
+		wantTotal  int
+	}{
+		{
+			desc:       "provider admin defaults to START_TIME_DESC with validationID tie-breaker",
+			org:        providerOrg,
+			user:       providerUser,
+			query:      url.Values{"siteId": {site.ID.String()}},
+			wantCode:   http.StatusOK,
+			wantCalled: true,
+			wantIDs:    []string{"val-newer-a", "val-newer-b", "val-older"},
+			wantTotal:  3,
+		},
+		{
+			desc:       "privileged tenant can list site validation runs",
+			org:        privTenantOrg,
+			user:       privTenantUser,
+			query:      url.Values{"siteId": {site.ID.String()}},
+			wantCode:   http.StatusOK,
+			wantCalled: true,
+			wantIDs:    []string{"val-newer-a", "val-newer-b", "val-older"},
+			wantTotal:  3,
+		},
+		{
+			desc: "filters by machineId, state and context with START_TIME_ASC and pagination",
+			org:  providerOrg,
+			user: providerUser,
+			query: url.Values{
+				"siteId":    {site.ID.String()},
+				"machineId": {"machine-a"},
+				"state":     {"Success", "Failed"},
+				"context":   {"Discovery", "OnDemand"},
+				"orderBy":   {"START_TIME_ASC"},
+				"pageSize":  {"1"},
+			},
+			wantCode:   http.StatusOK,
+			wantCalled: true,
+			wantIDs:    []string{"val-older"},
+			wantTotal:  2,
+		},
+		{
+			desc:       "unprivileged tenant denied with 403",
+			org:        unprivTenantOrg,
+			user:       unprivTenantUser,
+			query:      url.Values{"siteId": {site.ID.String()}},
+			wantCode:   http.StatusForbidden,
+			wantCalled: false,
+		},
+		{
+			desc:       "provider admin denied on foreign site with 403",
+			org:        providerOrg,
+			user:       providerUser,
+			query:      url.Values{"siteId": {otherSite.ID.String()}},
+			wantCode:   http.StatusForbidden,
+			wantCalled: false,
+		},
+		{
+			desc:       "missing siteId rejected with 400",
+			org:        providerOrg,
+			user:       providerUser,
+			query:      url.Values{},
+			wantCode:   http.StatusBadRequest,
+			wantCalled: false,
+		},
+		{
+			desc:       "unknown query parameter rejected with 400",
+			org:        providerOrg,
+			user:       providerUser,
+			query:      url.Values{"siteId": {site.ID.String()}, "bogus": {"1"}},
+			wantCode:   http.StatusBadRequest,
+			wantCalled: false,
+		},
+		{
+			desc:       "invalid orderBy rejected with 400",
+			org:        providerOrg,
+			user:       providerUser,
+			query:      url.Values{"siteId": {site.ID.String()}, "orderBy": {"NAME_ASC"}},
+			wantCode:   http.StatusBadRequest,
+			wantCalled: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			*calls = nil
+			target := "/"
+			if len(tc.query) > 0 {
+				target += "?" + tc.query.Encode()
+			}
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetParamNames("orgName")
+			c.SetParamValues(tc.org)
+			c.Set("user", tc.user)
+
+			require.NoError(t, handler.Handle(c))
+			assert.Equal(t, tc.wantCode, rec.Code)
+			assert.Equal(t, tc.wantCalled, len(*calls) == 1)
+
+			if tc.wantCode == http.StatusOK {
+				var got []model.APIMachineValidationRun
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+				gotIDs := make([]string, 0, len(got))
+				for _, run := range got {
+					gotIDs = append(gotIDs, run.ValidationID)
+				}
+				assert.Equal(t, tc.wantIDs, gotIDs)
+
+				var pageResp pagination.PageResponse
+				require.NoError(t, json.Unmarshal([]byte(rec.Header().Get(pagination.ResponseHeaderName)), &pageResp))
+				assert.Equal(t, tc.wantTotal, pageResp.Total)
 			}
 		})
 	}

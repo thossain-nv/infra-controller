@@ -34,13 +34,13 @@ type MachineValidationTestCreateRequest struct {
 	Contexts []string `json:"contexts,omitempty"`
 	// Optional per-test execution timeout in seconds (`1` to `86400`).
 	Timeout *int64 `json:"timeout,omitempty"`
-	// Optional list of supported hardware platform names.
+	// Optional list of supported hardware platform names. An omitted or empty list matches no platform during Scout test selection.
 	SupportedPlatforms []string `json:"supportedPlatforms,omitempty"`
 	// Whether the created revision is marked read-only.
 	ReadOnly *bool `json:"readOnly,omitempty"`
 	// Optional custom tags for selecting this test in validation runs.
 	CustomTags []string `json:"customTags,omitempty"`
-	// Optional list of hardware components exercised by this test.
+	// Optional list of hardware components exercised by this test. Defaults to `[\"Compute\"]` on Site when omitted.
 	Components []string                             `json:"components,omitempty"`
 	Plugin     MachineValidationPluginCreateRequest `json:"plugin"`
 }

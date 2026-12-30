@@ -140,6 +140,17 @@ func validatePluginParametersJSON(value interface{}) error {
 	return nil
 }
 
+func validateNonBlankString(value interface{}) error {
+	str, ok := value.(string)
+	if !ok {
+		return nil
+	}
+	if strings.TrimSpace(str) == "" {
+		return errors.New("must not be empty")
+	}
+	return nil
+}
+
 func validateNonBlankOptionalString(value interface{}) error {
 	strPtr, ok := value.(*string)
 	if !ok || strPtr == nil {
@@ -548,123 +559,6 @@ func (r APIMachineValidationTestActionRequest) ToApproveFullHostProto() *corev1.
 	}
 }
 
-// APILegacyMachineValidationTestCreateRequest retains the deprecated site-scoped creation payload.
-type APILegacyMachineValidationTestCreateRequest struct {
-	Name               string   `json:"name"`
-	Command            string   `json:"command"`
-	Args               string   `json:"args"`
-	Description        *string  `json:"description"`
-	Contexts           []string `json:"contexts"`
-	ContainerImgName   *string  `json:"containerImgName"`
-	IsExecuteInHost    *bool    `json:"isExecuteInHost"`
-	ContainerArgs      *string  `json:"containerArgs"`
-	ExtraErrFile       *string  `json:"extraErrFile"`
-	ExternalConfigFile *string  `json:"externalConfigFile"`
-	PreCondition       *string  `json:"preCondition"`
-	Timeout            *int64   `json:"timeout"`
-	ExtraOutputFile    *string  `json:"extraOutputFile"`
-	SupportedPlatforms []string `json:"supportedPlatforms"`
-	IsReadOnly         *bool    `json:"isReadOnly"`
-	CustomTags         []string `json:"customTags"`
-	Components         []string `json:"components"`
-	IsEnabled          *bool    `json:"isEnabled"`
-}
-
-// Validate checks the deprecated site-scoped creation request.
-func (req APILegacyMachineValidationTestCreateRequest) Validate() error {
-	err := validation.ValidateStruct(&req,
-		validation.Field(&req.Name,
-			validation.Required.Error(validationErrorStringLength64),
-			validation.By(util.ValidateNameCharacters),
-			validation.Length(2, 64).Error(validationErrorStringLength64)),
-		validation.Field(&req.Command,
-			validation.Required.Error(validationErrorStringLength),
-			validation.By(util.ValidateNameCharacters),
-			validation.Length(2, 256).Error(validationErrorStringLength)),
-		validation.Field(&req.Args,
-			validation.Required.Error(validationErrorValueRequired),
-			validation.By(util.ValidateNameCharacters)),
-	)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-// ToProto converts the deprecated creation request to a Core MachineValidationTestAddRequest.
-func (req APILegacyMachineValidationTestCreateRequest) ToProto() *corev1.MachineValidationTestAddRequest {
-	return &corev1.MachineValidationTestAddRequest{
-		Name:               req.Name,
-		Command:            req.Command,
-		Args:               req.Args,
-		Description:        req.Description,
-		Contexts:           req.Contexts,
-		ImgName:            req.ContainerImgName,
-		ExecuteInHost:      req.IsExecuteInHost,
-		ContainerArg:       req.ContainerArgs,
-		ExtraErrFile:       req.ExtraErrFile,
-		ExternalConfigFile: req.ExternalConfigFile,
-		PreCondition:       req.PreCondition,
-		Timeout:            req.Timeout,
-		ExtraOutputFile:    req.ExtraOutputFile,
-		SupportedPlatforms: req.SupportedPlatforms,
-		ReadOnly:           req.IsReadOnly,
-		CustomTags:         req.CustomTags,
-		Components:         req.Components,
-		IsEnabled:          req.IsEnabled,
-	}
-}
-
-// APILegacyMachineValidationTestUpdateRequest retains the deprecated site-scoped update payload.
-type APILegacyMachineValidationTestUpdateRequest struct {
-	Name               *string  `json:"name"`
-	Command            *string  `json:"command"`
-	Args               *string  `json:"args"`
-	Description        *string  `json:"description"`
-	Contexts           []string `json:"contexts"`
-	ContainerImgName   *string  `json:"containerImgName"`
-	IsExecuteInHost    *bool    `json:"isExecuteInHost"`
-	ContainerArgs      *string  `json:"containerArgs"`
-	ExtraErrFile       *string  `json:"extraErrFile"`
-	ExternalConfigFile *string  `json:"externalConfigFile"`
-	PreCondition       *string  `json:"preCondition"`
-	Timeout            *int64   `json:"timeout"`
-	ExtraOutputFile    *string  `json:"extraOutputFile"`
-	SupportedPlatforms []string `json:"supportedPlatforms"`
-	IsVerified         *bool    `json:"isVerified"`
-	CustomTags         []string `json:"customTags"`
-	Components         []string `json:"components"`
-	IsEnabled          *bool    `json:"isEnabled"`
-}
-
-// ToProto converts the deprecated update request to a Core MachineValidationTestUpdateRequest.
-func (req APILegacyMachineValidationTestUpdateRequest) ToProto(testID string, testVersion string) *corev1.MachineValidationTestUpdateRequest {
-	return &corev1.MachineValidationTestUpdateRequest{
-		TestId:  testID,
-		Version: testVersion,
-		Payload: &corev1.MachineValidationTestUpdateRequest_Payload{
-			Name:               req.Name,
-			Command:            req.Command,
-			Args:               req.Args,
-			Description:        req.Description,
-			Contexts:           req.Contexts,
-			ImgName:            req.ContainerImgName,
-			ExecuteInHost:      req.IsExecuteInHost,
-			ContainerArg:       req.ContainerArgs,
-			ExtraErrFile:       req.ExtraErrFile,
-			ExternalConfigFile: req.ExternalConfigFile,
-			PreCondition:       req.PreCondition,
-			Timeout:            req.Timeout,
-			ExtraOutputFile:    req.ExtraOutputFile,
-			SupportedPlatforms: req.SupportedPlatforms,
-			Verified:           req.IsVerified,
-			CustomTags:         req.CustomTags,
-			Components:         req.Components,
-			IsEnabled:          req.IsEnabled,
-		},
-	}
-}
-
 // APILegacyMachineValidationTestsFilter retains the deprecated site-scoped filter.
 type APILegacyMachineValidationTestsFilter struct {
 	SupportedPlatforms []string `query:"supportedPlatforms"`
@@ -996,6 +890,50 @@ func NewAPIMachineValidationRunFromOnDemandResponse(response *corev1.MachineVali
 	return NewAPIMachineValidationRun(run)
 }
 
+// APIMachineValidationRunsGetAllRequest captures query filters for listing Machine Validation runs on a Site.
+type APIMachineValidationRunsGetAllRequest struct {
+	SiteID     string   `query:"siteId" json:"siteId"`
+	MachineIDs []string `query:"machineId" json:"machineId"`
+	States     []string `query:"state" json:"state"`
+	Contexts   []string `query:"context" json:"context"`
+}
+
+// Validate checks the query parameters for listing Machine Validation runs on a Site.
+func (r APIMachineValidationRunsGetAllRequest) Validate() error {
+	return validation.ValidateStruct(&r,
+		validation.Field(&r.SiteID,
+			validation.Required.Error(validationErrorValueRequired),
+			validationis.UUID.Error(validationErrorInvalidUUID)),
+		validation.Field(&r.MachineIDs,
+			validation.Each(
+				validation.Required.Error(validationErrorValueRequired),
+				validation.By(validateNonBlankString),
+			)),
+		validation.Field(&r.States,
+			validation.Each(
+				validation.In(
+					string(MachineValidationStarted),
+					string(MachineValidationInProgress),
+					string(MachineValidationSuccess),
+					string(MachineValidationFailed),
+					string(MachineValidationSkipped),
+				).Error("must be one of Started, InProgress, Success, Failed, Skipped"),
+			)),
+		validation.Field(&r.Contexts,
+			validation.Each(
+				validation.Required.Error(validationErrorValueRequired),
+				validation.By(validateNonBlankString),
+			)),
+	)
+}
+
+// ToProto converts the validated filter into a Core MachineValidationRunListGetRequest.
+func (r APIMachineValidationRunsGetAllRequest) ToProto() *corev1.MachineValidationRunListGetRequest {
+	return &corev1.MachineValidationRunListGetRequest{
+		IncludeHistory: true,
+	}
+}
+
 type APIMachineValidationExternalConfig struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
@@ -1015,39 +953,4 @@ func NewAPIMachineValidationExternalConfig(proto *corev1.MachineValidationExtern
 		apio.Timestamp = protoTime.AsTime()
 	}
 	return apio
-}
-
-type APIMachineValidationExternalConfigCreateRequest struct {
-	Name        string  `json:"name"`
-	Description *string `json:"description"`
-	Config      []byte  `json:"config"`
-}
-
-// Validate ensures that the values passed in request are acceptable
-func (req APIMachineValidationExternalConfigCreateRequest) Validate() error {
-	err := validation.ValidateStruct(&req,
-		validation.Field(&req.Name,
-			validation.Required.Error(validationErrorStringLength64),
-			validation.By(util.ValidateNameCharacters),
-			validation.Length(2, 64).Error(validationErrorStringLength64)),
-		validation.Field(&req.Config,
-			validation.Required.Error(validationErrorValueRequired)),
-	)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (req APIMachineValidationExternalConfigCreateRequest) ToProto() *corev1.AddUpdateMachineValidationExternalConfigRequest {
-	return &corev1.AddUpdateMachineValidationExternalConfigRequest{
-		Name:        req.Name,
-		Description: req.Description,
-		Config:      req.Config,
-	}
-}
-
-type APIMachineValidationExternalConfigUpdateRequest struct {
-	Description *string `json:"description"`
-	Config      []byte  `json:"config"`
 }

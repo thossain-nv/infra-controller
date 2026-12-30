@@ -823,7 +823,12 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 			Method:  http.MethodGet,
 			Handler: apiHandler.NewGetAllMachineLabelValueHandler(dbSession),
 		},
-		// Machine Validation catalog and plugin lifecycle endpoints (registered before /machine/:id)
+		// Machine Validation catalog, Site-wide runs and plugin lifecycle endpoints (registered before /machine/:id)
+		{
+			Path:    apiPathPrefix + "/machine/validation/run",
+			Method:  http.MethodGet,
+			Handler: apiHandler.NewGetAllMachineValidationRunsHandler(dbSession, scp),
+		},
 		{
 			Path:    apiPathPrefix + "/machine/validation/test",
 			Method:  http.MethodGet,
@@ -943,7 +948,7 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 		{
 			Path:    apiPathPrefix + "/machine/:id/validation/run",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetAllMachineValidationRunHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewGetAllMachineValidationRunHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/machine/:id/validation/run/:validationId/item",
@@ -963,7 +968,7 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 		{
 			Path:    apiPathPrefix + "/machine/:id/validation/result",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetMachineValidationResultsHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewGetMachineValidationResultsHandler(dbSession, scp),
 		},
 
 		// Machine GPU Stats endpoint
@@ -1196,62 +1201,42 @@ func NewAPIRoutes(dbSession *cdb.Session, tc tClient.Client, tnc tClient.Namespa
 			Handler: apiHandler.NewGetAuditEntryHandler(dbSession),
 		},
 		// Machine Validation endpoints
-		// Deprecated Site-scoped Machine Validation routes retained for backward compatibility;
+		// Deprecated Site-scoped Machine Validation read/delete routes retained for backward compatibility;
 		// use /machine/validation and /machine/:id/validation instead.
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test",
-			Method:  http.MethodPost,
-			Handler: apiHandler.NewLegacyCreateMachineValidationTestHandler(dbSession, tc, scp, cfg),
-		},
-		{
-			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test/:id/version/:version",
-			Method:  http.MethodPatch,
-			Handler: apiHandler.NewLegacyUpdateMachineValidationTestHandler(dbSession, tc, scp, cfg),
-		},
-		{
-			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewLegacyGetAllMachineValidationTestHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewLegacyGetAllMachineValidationTestHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/test/:id/version/:version",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewLegacyGetMachineValidationTestHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewLegacyGetMachineValidationTestHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/machine/:machineID/results",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetMachineValidationResultsHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewGetMachineValidationResultsHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/machine/:machineID/runs",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetAllMachineValidationRunHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewGetAllMachineValidationRunHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/external-config",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetAllMachineValidationExternalConfigHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewGetAllMachineValidationExternalConfigHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/external-config/:cfgName",
 			Method:  http.MethodGet,
-			Handler: apiHandler.NewGetMachineValidationExternalConfigHandler(dbSession, tc, scp, cfg),
-		},
-		{
-			Path:    apiPathPrefix + "/site/:siteID/machine-validation/external-config",
-			Method:  http.MethodPost,
-			Handler: apiHandler.NewCreateMachineValidationExternalConfigHandler(dbSession, tc, scp, cfg),
-		},
-		{
-			Path:    apiPathPrefix + "/site/:siteID/machine-validation/external-config/:cfgName",
-			Method:  http.MethodPatch,
-			Handler: apiHandler.NewUpdateMachineValidationExternalConfigHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewGetMachineValidationExternalConfigHandler(dbSession, scp),
 		},
 		{
 			Path:    apiPathPrefix + "/site/:siteID/machine-validation/external-config/:cfgName",
 			Method:  http.MethodDelete,
-			Handler: apiHandler.NewDeleteMachineValidationExternalConfigHandler(dbSession, tc, scp, cfg),
+			Handler: apiHandler.NewDeleteMachineValidationExternalConfigHandler(dbSession, scp),
 		},
 		// DPU Extension Service endpoints
 		{

@@ -18,7 +18,6 @@ import (
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel/attribute"
 	tclient "go.temporal.io/sdk/client"
-	tp "go.temporal.io/sdk/temporal"
 
 	"github.com/NVIDIA/infra-controller/rest-api/api/internal/config"
 	"github.com/NVIDIA/infra-controller/rest-api/api/pkg/api/handler/util/common"
@@ -32,13 +31,15 @@ import (
 	cdbm "github.com/NVIDIA/infra-controller/rest-api/db/pkg/db/model"
 	cdbp "github.com/NVIDIA/infra-controller/rest-api/db/pkg/db/paginator"
 	corev1 "github.com/NVIDIA/infra-controller/rest-api/proto/core/gen/v1"
-	"github.com/NVIDIA/infra-controller/rest-api/workflow/pkg/queue"
 )
 
 const (
 	machineValidationTestOrderByFieldVersion = "version"
 	machineValidationTestOrderByFieldName    = "name"
 	machineValidationTestOrderByVersionDesc  = "VERSION_DESC"
+
+	machineValidationRunOrderByFieldStartTime = "start_time"
+	machineValidationRunOrderByStartTimeDesc  = "START_TIME_DESC"
 
 	machineValidationRunItemOrderByFieldOrderIndex = "order_index"
 	machineValidationRunItemOrderByOrderIndexAsc   = "ORDER_INDEX_ASC"
@@ -107,6 +108,22 @@ func sortMachineValidationTests(items []model.APIMachineValidationTest, orderBy 
 			return cmp > 0
 		}
 		return cmp < 0
+	})
+}
+
+func sortMachineValidationRuns(items []model.APIMachineValidationRun, orderBy *cdbp.OrderBy) {
+	desc := true
+	if orderBy != nil {
+		desc = orderBy.Order == cdbp.OrderDescending
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].StartTime.Before(items[j].StartTime) {
+			return !desc
+		}
+		if items[i].StartTime.After(items[j].StartTime) {
+			return desc
+		}
+		return items[i].ValidationID < items[j].ValidationID
 	})
 }
 
@@ -862,578 +879,145 @@ func (amvtfhh ApproveMachineValidationTestFullHostHandler) Handle(c echo.Context
 
 // ~~~~~ Deprecated Site-Scoped Test Handlers ~~~~~ //
 
-// LegacyCreateMachineValidationTestHandler serves the deprecated Site-scoped test creation route.
-type LegacyCreateMachineValidationTestHandler struct {
-	dbSession *cdb.Session
-	tc        tclient.Client
-	scp       *sc.ClientPool
-	cfg       *config.Config
-}
-
-// NewLegacyCreateMachineValidationTestHandler returns a new LegacyCreateMachineValidationTestHandler.
-func NewLegacyCreateMachineValidationTestHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) LegacyCreateMachineValidationTestHandler {
-	return LegacyCreateMachineValidationTestHandler{
-		dbSession: dbSession,
-		tc:        tc,
-		scp:       scp,
-		cfg:       cfg,
-	}
-}
-
-func (handler LegacyCreateMachineValidationTestHandler) Handle(c echo.Context) error {
-	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationTest", "Create", c)
-	if handlerSpan != nil {
-		defer handlerSpan.End()
-	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
-	}
-	siteID := c.Param("siteID")
-
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to create MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// Validate request
-	// Bind request data to API model
-	apiRequest := model.APILegacyMachineValidationTestCreateRequest{}
-	err = c.Bind(&apiRequest)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error binding request data into API model")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse request data, potentially invalid structure", nil)
-	}
-	// Validate request attributes
-	verr := apiRequest.Validate()
-	if verr != nil {
-		logger.Warn().Err(verr).Msg("error validating MachineValidationTest creation request data")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error validating MachineValidationTest creation request data", verr)
-	}
-
-	// Check that infrastructureProvider exists in org
-	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
-	}
-
-	// Validate the site for which this test is being created
-	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
-	if err != nil {
-		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
-	}
-	// verify site's infrastructure provider matches org's infrastructure provider
-	if site.InfrastructureProviderID != ip.ID {
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
-	}
-
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
-	}
-
-	// create workflow
-	createWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       "machine-validation-test-create-" + apiRequest.Name,
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf create request
-	createProtoRequest := apiRequest.ToProto()
-
-	logger.Info().Msg("triggering MachineValidationTest create workflow")
-
-	createCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
-	defer cancel()
-
-	// Trigger Site workflow
-	createWorkflowRun, err := temporalClient.ExecuteWorkflow(createCtx, createWorkflowOptions, "AddMachineValidationTest", createProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to create MachineValidationTest")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to create MachineValidationTest on Site: %s", err), nil)
-	}
-	createWorkflowID := createWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", createWorkflowID).Msg("executed synchronous create MachineValidationTest workflow")
-
-	// Execute create workflow synchronously
-	var createProtoResponse *corev1.MachineValidationTestAddUpdateResponse
-	err = createWorkflowRun.Get(createCtx, &createProtoResponse)
-
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || createCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, createWorkflowID, err, "MachineValidationTest", "AddMachineValidationTest")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to create MachineValidationTest")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to create MachineValidationTest on Site: %s", err), nil)
-	}
-
-	logger.Info().Str("Workflow ID", createWorkflowID).Msg("completed synchronous create MachineValidationTest workflow")
-
-	// get newly created test
-	createdTest, err := getMachineValidationTest(ctx, c, logger, temporalClient, createProtoResponse.GetTestId(), createProtoResponse.GetVersion())
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationTest")
-		return err
-	}
-
-	// Create response
-	apiObject := model.NewAPIMachineValidationTest(createdTest)
-	logger.Info().Msg("finishing API handler")
-	return c.JSON(http.StatusCreated, apiObject)
-}
-
-// LegacyUpdateMachineValidationTestHandler serves the deprecated Site-scoped test update route.
-type LegacyUpdateMachineValidationTestHandler struct {
-	dbSession *cdb.Session
-	tc        tclient.Client
-	scp       *sc.ClientPool
-	cfg       *config.Config
-}
-
-// NewLegacyUpdateMachineValidationTestHandler returns a new LegacyUpdateMachineValidationTestHandler.
-func NewLegacyUpdateMachineValidationTestHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) LegacyUpdateMachineValidationTestHandler {
-	return LegacyUpdateMachineValidationTestHandler{
-		dbSession: dbSession,
-		tc:        tc,
-		scp:       scp,
-		cfg:       cfg,
-	}
-}
-
-func (handler LegacyUpdateMachineValidationTestHandler) Handle(c echo.Context) error {
-	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationTest", "Update", c)
-	if handlerSpan != nil {
-		defer handlerSpan.End()
-	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
-	}
-	siteID := c.Param("siteID")
-
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to update MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// get ID of the test
-	testID := c.Param("id")
-	cotel.SetAttribute(handlerSpan, attribute.String("machine_validation_test_id", testID))
-	testVersion := c.Param("version")
-	cotel.SetAttribute(handlerSpan, attribute.String("machine_validation_test_version", testVersion))
-
-	// Validate request
-	// Bind request data to API model
-	apiRequest := model.APILegacyMachineValidationTestUpdateRequest{}
-	err = c.Bind(&apiRequest)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error binding request data into API model")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse request data, potentially invalid structure", nil)
-	}
-
-	// Check that infrastructureProvider exists in org
-	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
-	}
-
-	// Validate the site for which this test is being updated
-	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
-	if err != nil {
-		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
-	}
-	// verify site's infrastructure provider matches org's infrastructure provider
-	if site.InfrastructureProviderID != ip.ID {
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
-	}
-
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
-	}
-
-	// create workflow
-	updateWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-test-update-%s-%s", testID, testVersion),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf update request
-	updateProtoRequest := apiRequest.ToProto(testID, testVersion)
-
-	logger.Info().Msg("triggering MachineValidationTest update workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
-	defer cancel()
-
-	// Trigger Site workflow
-	updateWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, updateWorkflowOptions, "UpdateMachineValidationTest", updateProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to update MachineValidationTest")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to update MachineValidationTest on Site: %s", err), nil)
-	}
-	updateWorkflowID := updateWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", updateWorkflowID).Msg("executed synchronous update MachineValidationTest workflow")
-
-	// Execute update workflow synchronously
-	var updateProtoResponse *corev1.MachineValidationTestAddUpdateResponse
-	err = updateWorkflowRun.Get(updateCtx, &updateProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, updateWorkflowID, err, "MachineValidationTest", "UpdateMachineValidationTest")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to update MachineValidationTest")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to update MachineValidationTest on Site: %s", err), nil)
-	}
-
-	logger.Info().Str("Workflow ID", updateWorkflowID).Msg("completed synchronous update MachineValidationTest workflow")
-
-	// get updated test
-	updatedTest, err := getMachineValidationTest(ctx, c, logger, temporalClient, updateProtoResponse.GetTestId(), updateProtoResponse.GetVersion())
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationTest")
-		return err
-	}
-
-	// Create response
-	apiObject := model.NewAPIMachineValidationTest(updatedTest)
-	logger.Info().Msg("finishing API handler")
-	return c.JSON(http.StatusOK, apiObject)
-}
-
-func getMachineValidationTest(ctx context.Context, echoCtx echo.Context, logger zerolog.Logger, temporalClient tclient.Client, testID string, testVersion string) (*corev1.MachineValidationTest, error) {
-	// get newly created test to be returned
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-test-get-%s-%s", testID, testVersion),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-
-	// build protobuf request
-	getProtoRequest := &corev1.MachineValidationTestsGetRequest{
-		TestId:  cutil.GetPtr(testID),
-		Version: cutil.GetPtr(testVersion),
-	}
-
-	logger.Info().Msg("triggering MachineValidationTest get workflow")
-
-	// Add context deadlines
-	getCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
-	defer cancel()
-
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(getCtx, getWorkflowOptions, "GetMachineValidationTests", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationTest")
-		return nil, cutil.NewAPIErrorResponse(echoCtx, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get MachineValidationTest on Site: %s", err), nil)
-	}
-
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationTest workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.MachineValidationTestsGetResponse
-	err = getWorkflowRun.Get(getCtx, &getProtoResponse)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationTest")
-		return nil, cutil.NewAPIErrorResponse(echoCtx, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get MachineValidationTest on Site: %s", err), nil)
-	}
-
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationTest workflow")
-
-	if len(getProtoResponse.Tests) != 1 {
-		logger.Error().Err(err).Msgf("expected to get 1 MachineValidationTest and instead got %d", len(getProtoResponse.Tests))
-		return nil, cutil.NewAPIErrorResponse(echoCtx, http.StatusInternalServerError, fmt.Sprintf("Expected to get 1 MachineValidationTest from Site and instead got %d", len(getProtoResponse.Tests)), nil)
-	}
-	return getProtoResponse.Tests[0], nil
-}
-
 // LegacyGetAllMachineValidationTestHandler serves the deprecated Site-scoped test list route.
 type LegacyGetAllMachineValidationTestHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
 // NewLegacyGetAllMachineValidationTestHandler returns a new LegacyGetAllMachineValidationTestHandler.
-func NewLegacyGetAllMachineValidationTestHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) LegacyGetAllMachineValidationTestHandler {
+func NewLegacyGetAllMachineValidationTestHandler(dbSession *cdb.Session, scp *sc.ClientPool) LegacyGetAllMachineValidationTestHandler {
 	return LegacyGetAllMachineValidationTestHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
+// Handle serves GET /site/:siteID/machine-validation/test via the Core gRPC proxy.
 func (handler LegacyGetAllMachineValidationTestHandler) Handle(c echo.Context) error {
 	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationTest", "GetAll", c)
 	if handlerSpan != nil {
 		defer handlerSpan.End()
 	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
+
+	apiErr := authorizeProviderAdminUser(logger, dbUser, org)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 	siteID := c.Param("siteID")
 
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to update MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// get filter query params
 	filter := model.APILegacyMachineValidationTestsFilter{}
-	if err := c.Bind(&filter); err != nil {
+	err := c.Bind(&filter)
+	if err != nil {
 		logger.Warn().Err(err).Msg("error binding query data into API model")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse query data, potentially invalid structure", nil)
 	}
 
-	// Check that infrastructureProvider exists in org
 	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
 	if err != nil {
 		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
 	}
 
-	// Validate the site for which we query tests
 	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
 	if err != nil {
 		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
 	}
-	// verify site's infrastructure provider matches org's infrastructure provider
 	if site.InfrastructureProviderID != ip.ID {
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiErr := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 
-	// create workflow
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       "machine-validation-test-getall",
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf update request
-	getProtoRequest := filter.ToProto()
-
-	logger.Info().Msg("triggering MachineValidationTest get workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, getWorkflowOptions, "GetMachineValidationTests", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationTests")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get MachineValidationTests on Site: %s", err), nil)
-	}
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationTests workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.MachineValidationTestsGetResponse
-	err = getWorkflowRun.Get(updateCtx, &getProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, getWorkflowID, err, "MachineValidationTest", "UpdateMachineValidationTest")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationTests")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get MachineValidationTests on Site: %s", err), nil)
+	var getProtoResponse corev1.MachineValidationTestsGetResponse
+	apiErr = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_GetMachineValidationTests_FullMethodName,
+		filter.ToProto(),
+		&getProtoResponse,
+		site.ID.String(),
+	)
+	if apiErr != nil {
+		logAPIError(logger, apiErr, "Failed to retrieve Machine Validation tests via Core gRPC proxy")
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationTests workflow")
-
-	// Create response
-	var response []*model.APIMachineValidationTest
+	response := make([]*model.APIMachineValidationTest, 0, len(getProtoResponse.GetTests()))
 	for _, proto := range getProtoResponse.GetTests() {
 		response = append(response, model.NewAPIMachineValidationTest(proto))
 	}
-	logger.Info().Msg("finishing API handler")
 	return c.JSON(http.StatusOK, response)
 }
 
 // LegacyGetMachineValidationTestHandler serves the deprecated Site-scoped single test route.
 type LegacyGetMachineValidationTestHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
 // NewLegacyGetMachineValidationTestHandler returns a new LegacyGetMachineValidationTestHandler.
-func NewLegacyGetMachineValidationTestHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) LegacyGetMachineValidationTestHandler {
+func NewLegacyGetMachineValidationTestHandler(dbSession *cdb.Session, scp *sc.ClientPool) LegacyGetMachineValidationTestHandler {
 	return LegacyGetMachineValidationTestHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
+// Handle serves GET /site/:siteID/machine-validation/test/:id/version/:version via the Core gRPC proxy.
 func (handler LegacyGetMachineValidationTestHandler) Handle(c echo.Context) error {
 	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationTest", "Get", c)
 	if handlerSpan != nil {
 		defer handlerSpan.End()
 	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
+
+	apiErr := authorizeProviderAdminUser(logger, dbUser, org)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 	siteID := c.Param("siteID")
 
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to update MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// get ID of the test
 	testID := c.Param("id")
 	cotel.SetAttribute(handlerSpan, attribute.String("machine_validation_test_id", testID))
 	testVersion := c.Param("version")
 	cotel.SetAttribute(handlerSpan, attribute.String("machine_validation_test_version", testVersion))
 
-	// Check that infrastructureProvider exists in org
 	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
 	if err != nil {
 		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
 	}
 
-	// Validate the site for which we query tests
 	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
 	if err != nil {
 		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
 	}
-	// verify site's infrastructure provider matches org's infrastructure provider
 	if site.InfrastructureProviderID != ip.ID {
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiErr := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 
-	// create workflow
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-test-get-%s-%s", testID, testVersion),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf update request
-	getProtoRequest := &corev1.MachineValidationTestsGetRequest{
-		TestId:  &testID,
-		Version: &testVersion,
-	}
-
-	logger.Info().Msg("triggering MachineValidationTest get workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, getWorkflowOptions, "GetMachineValidationTests", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationTests")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get MachineValidationTests on Site: %s", err), nil)
-	}
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationTests workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.MachineValidationTestsGetResponse
-	err = getWorkflowRun.Get(updateCtx, &getProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, getWorkflowID, err, "MachineValidationTest", "UpdateMachineValidationTest")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationTests")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get MachineValidationTests on Site: %s", err), nil)
+	protoTest, apiErr := fetchCoreMachineValidationTestRevision(ctx, logger, stc, site.ID.String(), testID, testVersion)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationTests workflow")
-
-	if len(getProtoResponse.Tests) == 0 {
-		logger.Error().Err(err).Msg("expected to get 1 MachineValidationTest and instead got 0")
-		return cutil.NewAPIErrorResponse(c, http.StatusNotFound, "No MachineValidationTest found", nil)
-	} else if len(getProtoResponse.Tests) > 1 {
-		logger.Error().Err(err).Msgf("expected to get 1 MachineValidationTest and instead got %d", len(getProtoResponse.Tests))
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "More than one MachineValidationTest found", nil)
-	}
-
-	// Create response
-	logger.Info().Msg("finishing API handler")
-	return c.JSON(http.StatusOK, model.NewAPIMachineValidationTest(getProtoResponse.Tests[0]))
+	return c.JSON(http.StatusOK, model.NewAPIMachineValidationTest(protoTest))
 }
 
 func getMachineForValidation(ctx context.Context, logger zerolog.Logger, dbSession *cdb.Session, provider *cdbm.InfrastructureProvider, machineID string) (*cdbm.Machine, *cutil.APIError) {
@@ -2156,21 +1740,17 @@ func (gmvah GetMachineValidationAttemptHandler) Handle(c echo.Context) error {
 	return c.JSON(http.StatusOK, model.NewAPIMachineValidationAttempt(&protoAttempt))
 }
 
-// GetMachineValidationResultsHandler is the API Handler to get MachineValidationResults
+// GetMachineValidationResultsHandler retrieves validation results for one Machine via Core.
 type GetMachineValidationResultsHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
-// NewGetMachineValidationResultsHandler initializes and returns a new handler to get MachineValidationResults
-func NewGetMachineValidationResultsHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) GetMachineValidationResultsHandler {
+// NewGetMachineValidationResultsHandler initializes and returns a new handler to get MachineValidationResults.
+func NewGetMachineValidationResultsHandler(dbSession *cdb.Session, scp *sc.ClientPool) GetMachineValidationResultsHandler {
 	return GetMachineValidationResultsHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
@@ -2197,77 +1777,201 @@ func (handler GetMachineValidationResultsHandler) Handle(c echo.Context) error {
 		return cutil.NewAPIErrorResponse(c, apiError.Code, apiError.Message, apiError.Data)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiError := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiError != nil {
+		return cutil.NewAPIErrorResponse(c, apiError.Code, apiError.Message, apiError.Data)
 	}
 
-	// create workflow
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       "machine-validation-result-get-" + machineID,
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf request
-	getProtoRequest := &corev1.MachineValidationGetRequest{
-		MachineId:      &corev1.MachineId{Id: machineID},
-		IncludeHistory: true,
-	}
-
-	logger.Info().Msg("triggering MachineValidationResult get workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, getWorkflowOptions, "GetMachineValidationResults", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationResults")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get MachineValidationResults on Site: %s", err), nil)
-	}
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationResults workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.MachineValidationResultList
-	err = getWorkflowRun.Get(updateCtx, &getProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, getWorkflowID, err, "MachineValidationResult", "GetMachineValidationResults")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationResults")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get MachineValidationResults on Site: %s", err), nil)
+	var getProtoResponse corev1.MachineValidationResultList
+	apiError = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_GetMachineValidationResults_FullMethodName,
+		&corev1.MachineValidationGetRequest{
+			MachineId:      &corev1.MachineId{Id: machineID},
+			IncludeHistory: true,
+		},
+		&getProtoResponse,
+		site.ID.String(),
+	)
+	if apiError != nil {
+		logAPIError(logger, apiError, "Failed to retrieve Machine Validation results via Core gRPC proxy")
+		return cutil.NewAPIErrorResponse(c, apiError.Code, apiError.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationResults workflow")
-
-	// Create response
 	response := make([]*model.APIMachineValidationResult, 0, len(getProtoResponse.GetResults()))
 	for _, proto := range getProtoResponse.GetResults() {
 		response = append(response, model.NewAPIMachineValidationResult(proto, isProvider))
 	}
-	logger.Info().Msg("finishing API handler")
 	return c.JSON(http.StatusOK, response)
 }
 
-// GetAllMachineValidationRunHandler is the API Handler to get all MachineValidationRuns
-type GetAllMachineValidationRunHandler struct {
+// GetAllMachineValidationRunsHandler lists Machine Validation runs across a Site via Core.
+type GetAllMachineValidationRunsHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
-// NewGetAllMachineValidationRunHandler initializes and returns a new handler to get all MachineValidationRuns
-func NewGetAllMachineValidationRunHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) GetAllMachineValidationRunHandler {
+// NewGetAllMachineValidationRunsHandler returns a new GetAllMachineValidationRunsHandler.
+func NewGetAllMachineValidationRunsHandler(dbSession *cdb.Session, scp *sc.ClientPool) GetAllMachineValidationRunsHandler {
+	return GetAllMachineValidationRunsHandler{
+		dbSession: dbSession,
+		scp:       scp,
+	}
+}
+
+// Handle godoc
+// @Summary Retrieve all Machine Validation runs for a Site
+// @Description Retrieve Machine Validation runs across all Machines on a Site.
+// @Tags Machine
+// @Accept json
+// @Produce json
+// @Security ApiKeyAuth
+// @Param org path string true "Name of NGC organization"
+// @Param siteId query string true "ID of Site"
+// @Param machineId query []string false "Filter by Machine ID"
+// @Param state query []string false "Filter by validation run state"
+// @Param context query []string false "Filter by validation context"
+// @Param pageNumber query integer false "Page number of results returned"
+// @Param pageSize query integer false "Number of results per page"
+// @Param orderBy query string false "Run ordering" Enums(START_TIME_ASC, START_TIME_DESC) default(START_TIME_DESC)
+// @Success 200 {array} model.APIMachineValidationRun
+// @Router /v2/org/{org}/nico/machine/validation/run [get]
+func (gamvrh GetAllMachineValidationRunsHandler) Handle(c echo.Context) error {
+	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationRun", "GetAll", c)
+	if handlerSpan != nil {
+		defer handlerSpan.End()
+	}
+
+	provider, tenant, apiErr := common.IsProviderOrTenant(ctx, logger, gamvrh.dbSession, org, dbUser, false, nil)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
+	}
+
+	apiRequest := model.APIMachineValidationRunsGetAllRequest{}
+	err := common.ValidateKnownQueryParams(c.QueryParams(), apiRequest, pagination.PageRequest{})
+	if err != nil {
+		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, err.Error(), nil)
+	}
+	err = c.Bind(&apiRequest)
+	if err != nil {
+		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse request data, potentially invalid structure", nil)
+	}
+	err = apiRequest.Validate()
+	if err != nil {
+		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error validating Machine Validation run retrieval request data", err)
+	}
+
+	pageRequest := pagination.PageRequest{}
+	err = c.Bind(&pageRequest)
+	if err != nil {
+		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse request pagination data", nil)
+	}
+	if pageRequest.OrderByStr == nil {
+		pageRequest.OrderByStr = cutil.GetPtr(machineValidationRunOrderByStartTimeDesc)
+	}
+	err = pageRequest.Validate([]string{machineValidationRunOrderByFieldStartTime})
+	if err != nil {
+		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to validate pagination request data", err)
+	}
+
+	var privilegedSiteIDs []uuid.UUID
+	if tenant != nil {
+		privilegedSiteIDs, err = common.GetPrivilegedAccessSiteIDsForTenant(ctx, nil, gamvrh.dbSession, tenant)
+		if err != nil {
+			logger.Error().Err(err).Msg("error resolving privileged Site access for Tenant")
+			return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to verify privileges for Tenant", nil)
+		}
+		if len(privilegedSiteIDs) == 0 && provider == nil {
+			return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "Tenant does not have targeted Instance creation capability enabled", nil)
+		}
+	}
+
+	site, err := common.GetSiteFromIDString(ctx, nil, apiRequest.SiteID, gamvrh.dbSession)
+	if err != nil {
+		if errors.Is(err, cdb.ErrDoesNotExist) || errors.Is(err, common.ErrInvalidID) {
+			return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, fmt.Sprintf("Could not find Site with ID specified in request data: %s", apiRequest.SiteID), nil)
+		}
+		logger.Error().Err(err).Str("Site ID", apiRequest.SiteID).Msg("error retrieving Site from DB")
+		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve Site due to DB error", nil)
+	}
+
+	hasProviderAccess := provider != nil && site.InfrastructureProviderID == provider.ID
+	hasTenantAccess := tenant != nil && slices.Contains(privilegedSiteIDs, site.ID)
+	if !hasProviderAccess && !hasTenantAccess {
+		if provider != nil {
+			return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "Site specified in request doesn't belong to current org's Provider", nil)
+		}
+		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "Tenant does not have targeted Instance creation capability enabled", nil)
+	}
+
+	stc, apiErr := common.GetRegisteredSiteClient(logger, gamvrh.scp, site)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	defer cancel()
+
+	var coreResp corev1.MachineValidationRunList
+	apiErr = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_GetMachineValidationRuns_FullMethodName,
+		apiRequest.ToProto(),
+		&coreResp,
+		site.ID.String(),
+	)
+	if apiErr != nil {
+		logAPIError(logger, apiErr, "Failed to retrieve Machine Validation runs via Core gRPC proxy")
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, nil)
+	}
+
+	protoRuns := coreResp.GetRuns()
+	filteredRuns := make([]model.APIMachineValidationRun, 0, len(protoRuns))
+	for _, protoRun := range protoRuns {
+		apiRun := model.NewAPIMachineValidationRun(protoRun)
+		if apiRun == nil {
+			continue
+		}
+		if len(apiRequest.MachineIDs) > 0 && !slices.Contains(apiRequest.MachineIDs, apiRun.MachineID) {
+			continue
+		}
+		if len(apiRequest.States) > 0 && !slices.Contains(apiRequest.States, string(apiRun.Status.State)) {
+			continue
+		}
+		if len(apiRequest.Contexts) > 0 && !slices.Contains(apiRequest.Contexts, apiRun.Context) {
+			continue
+		}
+		filteredRuns = append(filteredRuns, *apiRun)
+	}
+	sortMachineValidationRuns(filteredRuns, pageRequest.OrderBy)
+
+	total := len(filteredRuns)
+	start, end := sliceBounds(total, *pageRequest.Offset, *pageRequest.Limit)
+	pageItems := filteredRuns[start:end]
+
+	err = setPaginationHeader(c, logger, pageRequest, total)
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, pageItems)
+}
+
+// GetAllMachineValidationRunHandler retrieves validation runs for one Machine via Core.
+type GetAllMachineValidationRunHandler struct {
+	dbSession *cdb.Session
+	scp       *sc.ClientPool
+}
+
+// NewGetAllMachineValidationRunHandler initializes and returns a new handler to get all MachineValidationRuns.
+func NewGetAllMachineValidationRunHandler(dbSession *cdb.Session, scp *sc.ClientPool) GetAllMachineValidationRunHandler {
 	return GetAllMachineValidationRunHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
@@ -2294,77 +1998,49 @@ func (handler GetAllMachineValidationRunHandler) Handle(c echo.Context) error {
 		return cutil.NewAPIErrorResponse(c, apiError.Code, apiError.Message, apiError.Data)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiError := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiError != nil {
+		return cutil.NewAPIErrorResponse(c, apiError.Code, apiError.Message, apiError.Data)
 	}
 
-	// create workflow
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       "machine-validation-run-get-" + machineID,
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf request
-	getProtoRequest := &corev1.MachineValidationRunListGetRequest{
-		MachineId:      &corev1.MachineId{Id: machineID},
-		IncludeHistory: true,
-	}
-
-	logger.Info().Msg("triggering MachineValidationRun get workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, getWorkflowOptions, "GetMachineValidationRuns", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationRuns")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get MachineValidationRuns on Site: %s", err), nil)
-	}
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationRuns workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.MachineValidationRunList
-	err = getWorkflowRun.Get(updateCtx, &getProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, getWorkflowID, err, "MachineValidationRun", "GetMachineValidationRuns")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationRuns")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get MachineValidationRuns on Site: %s", err), nil)
+	var getProtoResponse corev1.MachineValidationRunList
+	apiError = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_GetMachineValidationRuns_FullMethodName,
+		&corev1.MachineValidationRunListGetRequest{
+			MachineId:      &corev1.MachineId{Id: machineID},
+			IncludeHistory: true,
+		},
+		&getProtoResponse,
+		site.ID.String(),
+	)
+	if apiError != nil {
+		logAPIError(logger, apiError, "Failed to retrieve Machine Validation runs via Core gRPC proxy")
+		return cutil.NewAPIErrorResponse(c, apiError.Code, apiError.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationRuns workflow")
-
-	// Create response
 	response := make([]*model.APIMachineValidationRun, 0, len(getProtoResponse.GetRuns()))
 	for _, proto := range getProtoResponse.GetRuns() {
 		response = append(response, model.NewAPIMachineValidationRun(proto))
 	}
-	logger.Info().Msg("finishing API handler")
 	return c.JSON(http.StatusOK, response)
 }
 
-// GetAllMachineValidationExternalConfigHandler is the API Handler to get all MachineValidationExternalConfigs
+// GetAllMachineValidationExternalConfigHandler retrieves all legacy MachineValidationExternalConfigs on a Site via Core.
 type GetAllMachineValidationExternalConfigHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
-// NewGetAllMachineValidationExternalConfigHandler initializes and returns a new handler to get all MachineValidationExternalConfigs
-func NewGetAllMachineValidationExternalConfigHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) GetAllMachineValidationExternalConfigHandler {
+// NewGetAllMachineValidationExternalConfigHandler initializes and returns a new handler to get all MachineValidationExternalConfigs.
+func NewGetAllMachineValidationExternalConfigHandler(dbSession *cdb.Session, scp *sc.ClientPool) GetAllMachineValidationExternalConfigHandler {
 	return GetAllMachineValidationExternalConfigHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
@@ -2383,115 +2059,68 @@ func (handler GetAllMachineValidationExternalConfigHandler) Handle(c echo.Contex
 	if handlerSpan != nil {
 		defer handlerSpan.End()
 	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
+
+	apiErr := authorizeProviderAdminUser(logger, dbUser, org)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 	siteID := c.Param("siteID")
 
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// Check that infrastructureProvider exists in org
 	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
 	if err != nil {
 		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
 	}
 
-	// Validate the site for which we query tests
 	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
 	if err != nil {
 		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
 	}
-	// verify site's infrastructure provider matches org's infrastructure provider
 	if site.InfrastructureProviderID != ip.ID {
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiErr := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 
-	// create workflow
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       "machine-validation-ext-config-get-all",
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf request
-	getProtoRequest := &corev1.GetMachineValidationExternalConfigsRequest{}
-
-	logger.Info().Msg("triggering MachineValidationRun get workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, getWorkflowOptions, "GetMachineValidationExternalConfigs", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationExternalConfigs")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get Machine Validation External Configs on Site: %s", err), nil)
-	}
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationExternalConfigs workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.GetMachineValidationExternalConfigsResponse
-	err = getWorkflowRun.Get(updateCtx, &getProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, getWorkflowID, err, "MachineValidationExternalConfig", "GetMachineValidationExternalConfigs")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationExternalConfigs")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get Machine Validation External Config on Site: %s", err), nil)
+	var getProtoResponse corev1.GetMachineValidationExternalConfigsResponse
+	apiErr = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_GetMachineValidationExternalConfigs_FullMethodName,
+		&corev1.GetMachineValidationExternalConfigsRequest{},
+		&getProtoResponse,
+		site.ID.String(),
+	)
+	if apiErr != nil {
+		logAPIError(logger, apiErr, "Failed to retrieve Machine Validation external configs via Core gRPC proxy")
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationExternalConfigs workflow")
-
-	// Create response
-	var response []*model.APIMachineValidationExternalConfig
+	response := make([]*model.APIMachineValidationExternalConfig, 0, len(getProtoResponse.GetConfigs()))
 	for _, proto := range getProtoResponse.GetConfigs() {
 		response = append(response, model.NewAPIMachineValidationExternalConfig(proto))
 	}
-	logger.Info().Msg("finishing API handler")
 	return c.JSON(http.StatusOK, response)
 }
 
-// GetMachineValidationExternalConfigHandler is the API Handler to get MachineValidationExternalConfig
+// GetMachineValidationExternalConfigHandler retrieves one legacy MachineValidationExternalConfig on a Site via Core.
 type GetMachineValidationExternalConfigHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
-// NewGetMachineValidationExternalConfigHandler initializes and returns a new handler to get MachineValidationTest
-func NewGetMachineValidationExternalConfigHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) GetMachineValidationExternalConfigHandler {
+// NewGetMachineValidationExternalConfigHandler initializes and returns a new handler to get MachineValidationExternalConfig.
+func NewGetMachineValidationExternalConfigHandler(dbSession *cdb.Session, scp *sc.ClientPool) GetMachineValidationExternalConfigHandler {
 	return GetMachineValidationExternalConfigHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
@@ -2510,477 +2139,78 @@ func (handler GetMachineValidationExternalConfigHandler) Handle(c echo.Context) 
 	if handlerSpan != nil {
 		defer handlerSpan.End()
 	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
+
+	apiErr := authorizeProviderAdminUser(logger, dbUser, org)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 	siteID := c.Param("siteID")
 
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to update MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// get ID of the test
 	cfgName := c.Param("cfgName")
 	cotel.SetAttribute(handlerSpan, attribute.String("external_config_name", cfgName))
 
-	// Check that infrastructureProvider exists in org
 	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
 	if err != nil {
 		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
 	}
 
-	// Validate the site for which we query tests
 	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
 	if err != nil {
 		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
 	}
-	// verify site's infrastructure provider matches org's infrastructure provider
 	if site.InfrastructureProviderID != ip.ID {
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiErr := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 
-	// create workflow
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-ext-cfg-get-%s", cfgName),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf update request
-	getProtoRequest := &corev1.GetMachineValidationExternalConfigsRequest{
-		Names: []string{cfgName},
-	}
-
-	logger.Info().Msg("triggering MachineValidationExternalConfig get workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, getWorkflowOptions, "GetMachineValidationExternalConfigs", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get Machine Validation External Config on Site: %s", err), nil)
-	}
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationExternalConfig workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.GetMachineValidationExternalConfigsResponse
-	err = getWorkflowRun.Get(updateCtx, &getProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, getWorkflowID, err, "MachineValidationExternalConfig", "GetMachineValidationExternalConfigs")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get Machine Validation External Config on Site: %s", err), nil)
+	var getProtoResponse corev1.GetMachineValidationExternalConfigsResponse
+	apiErr = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_GetMachineValidationExternalConfigs_FullMethodName,
+		&corev1.GetMachineValidationExternalConfigsRequest{
+			Names: []string{cfgName},
+		},
+		&getProtoResponse,
+		site.ID.String(),
+	)
+	if apiErr != nil {
+		logAPIError(logger, apiErr, "Failed to retrieve Machine Validation external config via Core gRPC proxy")
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationExternalConfig workflow")
-
-	if len(getProtoResponse.Configs) == 0 {
-		logger.Error().Err(err).Msg("expected to get 1 MachineValidationExternalConfig and instead got 0")
+	configs := getProtoResponse.GetConfigs()
+	if len(configs) == 0 {
 		return cutil.NewAPIErrorResponse(c, http.StatusNotFound, "No Machine Validation External Config found", nil)
-	} else if len(getProtoResponse.Configs) > 1 {
-		logger.Error().Err(err).Msgf("expected to get 1 MachineValidationExternalConfig and instead got %d", len(getProtoResponse.Configs))
+	}
+	if len(configs) > 1 {
+		logger.Error().Int("count", len(configs)).Str("external_config_name", cfgName).Msg("unexpected multiple MachineValidationExternalConfig entries returned")
 		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "More than one Machine Validation External Config found", nil)
 	}
 
-	// Create response
-	logger.Info().Msg("finishing API handler")
-	return c.JSON(http.StatusOK, model.NewAPIMachineValidationExternalConfig(getProtoResponse.Configs[0]))
+	return c.JSON(http.StatusOK, model.NewAPIMachineValidationExternalConfig(configs[0]))
 }
 
-// CreateMachineValidationExternalConfigHandler is the API Handler for creating new MachineValidationExternalConfig
-type CreateMachineValidationExternalConfigHandler struct {
-	dbSession *cdb.Session
-	tc        tclient.Client
-	scp       *sc.ClientPool
-	cfg       *config.Config
-}
-
-// NewCreateMachineValidationExternalConfigHandler initializes and returns a new handler for creating MachineValidationExternalConfig
-func NewCreateMachineValidationExternalConfigHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) CreateMachineValidationExternalConfigHandler {
-	return CreateMachineValidationExternalConfigHandler{
-		dbSession: dbSession,
-		tc:        tc,
-		scp:       scp,
-		cfg:       cfg,
-	}
-}
-
-// Handle godoc
-// @Summary Create a MachineValidationExternalConfig
-// @Description Create a MachineValidationExternalConfig
-// @Tags MachineValidationTest
-// @Accept json
-// @Produce json
-// @Security ApiKeyAuth
-// @Param org path string true "Name of NGC organization"
-// @Param message body model.APIMachineValidationExternalConfigCreateRequest true "MachineValidationExternalConfig creation request"
-// @Success 201 {object} model.APIMachineValidationExternalConfig
-// @Router /v2/org/{org}/nico/site/{site}/machine-validation/external-config [post]
-func (handler CreateMachineValidationExternalConfigHandler) Handle(c echo.Context) error {
-	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationExternalConfig", "Create", c)
-	if handlerSpan != nil {
-		defer handlerSpan.End()
-	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
-	}
-	siteID := c.Param("siteID")
-
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to create MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// Validate request
-	// Bind request data to API model
-	apiRequest := model.APIMachineValidationExternalConfigCreateRequest{}
-	err = c.Bind(&apiRequest)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error binding request data into API model")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse request data, potentially invalid structure", nil)
-	}
-	// Validate request attributes
-	verr := apiRequest.Validate()
-	if verr != nil {
-		logger.Warn().Err(verr).Msg("error validating MachineValidationExternalConfig creation request data")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error validating Machine Validation External Config creation request data", verr)
-	}
-
-	// Check that infrastructureProvider exists in org
-	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
-	}
-
-	// Validate the site for which this test is being created
-	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
-	if err != nil {
-		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
-	}
-	// verify site's infrastructure provider matches org's infrastructure provider
-	if site.InfrastructureProviderID != ip.ID {
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
-	}
-
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
-	}
-
-	// create workflow
-	createWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       "machine-validation-ext-cfg-create-" + apiRequest.Name,
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf create request
-	createProtoRequest := apiRequest.ToProto()
-
-	logger.Info().Msg("triggering MachineValidationExternalConfig create workflow")
-
-	createCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
-	defer cancel()
-
-	// Trigger Site workflow
-	createWorkflowRun, err := temporalClient.ExecuteWorkflow(createCtx, createWorkflowOptions, "AddUpdateMachineValidationExternalConfig", createProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to create MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to create Machine Validation External Config on Site: %s", err), nil)
-	}
-	createWorkflowID := createWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", createWorkflowID).Msg("executed synchronous create MachineValidationExternalConfig workflow")
-
-	// Execute create workflow synchronously
-	err = createWorkflowRun.Get(createCtx, nil)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || createCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, createWorkflowID, err, "MachineValidationExternalConfig", "AddUpdateMachineValidationExternalConfig")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to create MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to create Machine Validation External Config on Site: %s", err), nil)
-	}
-
-	logger.Info().Str("Workflow ID", createWorkflowID).Msg("completed synchronous create MachineValidationExternalConfig workflow")
-
-	// get newly created test
-	createdExtCfg, apiErr := getMachineValidationExtCfg(ctx, logger, temporalClient, apiRequest.Name)
-	if apiErr != nil {
-		return apiErr.Send(c)
-	}
-
-	// Create response
-	apiObject := model.NewAPIMachineValidationExternalConfig(createdExtCfg)
-	logger.Info().Msg("finishing API handler")
-	return c.JSON(http.StatusCreated, apiObject)
-}
-
-// UpdateMachineValidationExternalConfigHandler is the API Handler for update existing MachineValidationExternalConfig
-type UpdateMachineValidationExternalConfigHandler struct {
-	dbSession *cdb.Session
-	tc        tclient.Client
-	scp       *sc.ClientPool
-	cfg       *config.Config
-}
-
-// NewUpdateMachineValidationExternalConfigHandler initializes and returns a new handler for updating MachineValidationExternalConfig
-func NewUpdateMachineValidationExternalConfigHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) UpdateMachineValidationExternalConfigHandler {
-	return UpdateMachineValidationExternalConfigHandler{
-		dbSession: dbSession,
-		tc:        tc,
-		scp:       scp,
-		cfg:       cfg,
-	}
-}
-
-// Handle godoc
-// @Summary Update a MachineValidationExternalConfig
-// @Description Update a MachineValidationExternalConfig
-// @Tags MachineValidationTest
-// @Accept json
-// @Produce json
-// @Security ApiKeyAuth
-// @Param org path string true "Name of NGC organization"
-// @Param message body model.APIMachineValidationExternalConfigUpdateRequest true "MachineValidationExternalConfig update request"
-// @Success 200 {object} model.APIMachineValidationExternalConfig
-// @Router /v2/org/{org}/nico/site/{site}/machine-validation/external-config/{name} [patch]
-func (handler UpdateMachineValidationExternalConfigHandler) Handle(c echo.Context) error {
-	org, dbUser, ctx, logger, handlerSpan := common.SetupHandler("MachineValidationExternalConfig", "Update", c)
-	if handlerSpan != nil {
-		defer handlerSpan.End()
-	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
-	}
-	siteID := c.Param("siteID")
-
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to update MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// get name
-	extCfgName := c.Param("cfgName")
-	cotel.SetAttribute(handlerSpan, attribute.String("external_config_name", extCfgName))
-
-	// Bind request data to API model
-	apiRequest := model.APIMachineValidationExternalConfigUpdateRequest{}
-	err = c.Bind(&apiRequest)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error binding request data into API model")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to parse request data, potentially invalid structure", nil)
-	}
-
-	// Check that infrastructureProvider exists in org
-	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
-	if err != nil {
-		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
-	}
-
-	// Validate the site for which this test is being updated
-	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
-	if err != nil {
-		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
-	}
-	// verify site's infrastructure provider matches org's infrastructure provider
-	if site.InfrastructureProviderID != ip.ID {
-		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
-	}
-
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
-	}
-
-	// get existing external config
-	currentExtCfgProto, apiErr := getMachineValidationExtCfg(ctx, logger, temporalClient, extCfgName)
-	if apiErr != nil {
-		return apiErr.Send(c)
-	}
-
-	// create workflow
-	updateWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-ext-cfg-update-%s", extCfgName),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	// build protobuf update request
-	updateProtoRequest := &corev1.AddUpdateMachineValidationExternalConfigRequest{
-		Name:        extCfgName,
-		Description: currentExtCfgProto.Description,
-		Config:      currentExtCfgProto.Config,
-	}
-	if apiRequest.Description != nil {
-		updateProtoRequest.Description = apiRequest.Description
-	}
-	if apiRequest.Config != nil {
-		updateProtoRequest.Config = apiRequest.Config
-	}
-
-	logger.Info().Msg("triggering MachineValidationExternalConfig update workflow")
-
-	updateCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
-	defer cancel()
-
-	// Trigger Site workflow
-	updateWorkflowRun, err := temporalClient.ExecuteWorkflow(updateCtx, updateWorkflowOptions, "AddUpdateMachineValidationExternalConfig", updateProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to update MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to update Machine Validation External Config on Site: %s", err), nil)
-	}
-	updateWorkflowID := updateWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", updateWorkflowID).Msg("executed synchronous update MachineValidationExternalConfig workflow")
-
-	// Execute update workflow synchronously
-	var updateProtoResponse *corev1.MachineValidationTestAddUpdateResponse
-	err = updateWorkflowRun.Get(updateCtx, &updateProtoResponse)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || updateCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, updateWorkflowID, err, "MachineValidationExternalConfig", "AddUpdateMachineValidationExternalConfig")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to update MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to update Machine Validation External Config on Site: %s", err), nil)
-	}
-
-	logger.Info().Str("Workflow ID", updateWorkflowID).Msg("completed synchronous update MachineValidationExternalConfig workflow")
-
-	// get updated external config
-	updatedExtCfgProto, apiErr := getMachineValidationExtCfg(ctx, logger, temporalClient, extCfgName)
-	if apiErr != nil {
-		return apiErr.Send(c)
-	}
-
-	// Create response
-	apiObject := model.NewAPIMachineValidationExternalConfig(updatedExtCfgProto)
-	logger.Info().Msg("finishing API handler")
-	return c.JSON(http.StatusOK, apiObject)
-}
-
-func getMachineValidationExtCfg(ctx context.Context, logger zerolog.Logger, temporalClient tclient.Client, cfgName string) (*corev1.MachineValidationExternalConfig, *cutil.APIError) {
-	getWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-ext-cfg-get-%s", cfgName),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-
-	// build protobuf request
-	getProtoRequest := &corev1.GetMachineValidationExternalConfigsRequest{
-		Names: []string{cfgName},
-	}
-
-	logger.Info().Msg("triggering MachineValidationExternalConfig get workflow")
-
-	// Add context deadlines
-	getCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
-	defer cancel()
-
-	// Trigger Site workflow
-	getWorkflowRun, err := temporalClient.ExecuteWorkflow(getCtx, getWorkflowOptions, "GetMachineValidationExternalConfigs", getProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to get MachineValidationExternalConfig")
-		return nil, cutil.NewAPIError(http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to get Machine Validation External Config on Site: %s", err), nil)
-	}
-
-	getWorkflowID := getWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("executed synchronous get MachineValidationExternalConfig workflow")
-
-	// Execute get workflow synchronously
-	var getProtoResponse *corev1.GetMachineValidationExternalConfigsResponse
-	err = getWorkflowRun.Get(getCtx, &getProtoResponse)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to get MachineValidationExternalConfig")
-		return nil, cutil.NewAPIError(http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to get Machine Validation External Config on Site: %s", err), nil)
-	}
-
-	logger.Info().Str("Workflow ID", getWorkflowID).Msg("completed synchronous get MachineValidationExternalConfig workflow")
-
-	if len(getProtoResponse.Configs) == 0 {
-		return nil, cutil.NewAPIError(http.StatusNotFound, "No Machine Validation External Config found", nil)
-	}
-	if len(getProtoResponse.Configs) > 1 {
-		logger.Error().Msgf("expected to get 1 MachineValidationExternalConfig and instead got %d", len(getProtoResponse.Configs))
-		return nil, cutil.NewAPIError(http.StatusInternalServerError, fmt.Sprintf("Expected to get 1 Machine Validation External Config from Site and instead got %d", len(getProtoResponse.Configs)), nil)
-	}
-	return getProtoResponse.Configs[0], nil
-}
-
-// DeleteMachineValidationExternalConfigHandler is the API Handler for delete existing MachineValidationExternalConfig
+// DeleteMachineValidationExternalConfigHandler deletes an existing legacy MachineValidationExternalConfig via Core.
 type DeleteMachineValidationExternalConfigHandler struct {
 	dbSession *cdb.Session
-	tc        tclient.Client
 	scp       *sc.ClientPool
-	cfg       *config.Config
 }
 
-// NewDeleteMachineValidationExternalConfigHandler initializes and returns a new handler for updating MachineValidationExternalConfig
-func NewDeleteMachineValidationExternalConfigHandler(dbSession *cdb.Session, tc tclient.Client, scp *sc.ClientPool, cfg *config.Config) DeleteMachineValidationExternalConfigHandler {
+// NewDeleteMachineValidationExternalConfigHandler initializes and returns a new handler for deleting MachineValidationExternalConfig.
+func NewDeleteMachineValidationExternalConfigHandler(dbSession *cdb.Session, scp *sc.ClientPool) DeleteMachineValidationExternalConfigHandler {
 	return DeleteMachineValidationExternalConfigHandler{
 		dbSession: dbSession,
-		tc:        tc,
 		scp:       scp,
-		cfg:       cfg,
 	}
 }
 
@@ -2999,101 +2229,56 @@ func (handler DeleteMachineValidationExternalConfigHandler) Handle(c echo.Contex
 	if handlerSpan != nil {
 		defer handlerSpan.End()
 	}
-	if dbUser == nil {
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve current user", nil)
+
+	apiErr := authorizeProviderAdminUser(logger, dbUser, org)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 	siteID := c.Param("siteID")
 
-	// Validate org
-	ok, err := auth.ValidateOrgMembership(dbUser, org)
-	if !ok {
-		if err != nil {
-			logger.Error().Err(err).Msg("error validating org membership for User in request")
-		} else {
-			logger.Warn().Msg("could not validate org membership for user, access denied")
-		}
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, fmt.Sprintf("Failed to validate membership for org: %s", org), nil)
-	}
-
-	// Validate role, only Provider Admins are allowed to update MachineValidationTest
-	ok = auth.ValidateUserRoles(dbUser, org, nil, auth.ProviderAdminRole)
-	if !ok {
-		logger.Warn().Msg("user does not have Provider Admin role, access denied")
-		return cutil.NewAPIErrorResponse(c, http.StatusForbidden, "User does not have Provider Admin role with org", nil)
-	}
-
-	// get name
 	extCfgName := c.Param("cfgName")
 	cotel.SetAttribute(handlerSpan, attribute.String("external_config_name", extCfgName))
 
-	// Check that infrastructureProvider exists in org
 	ip, err := common.GetInfrastructureProviderForOrg(ctx, nil, handler.dbSession, org)
 	if err != nil {
 		logger.Warn().Err(err).Msg("error getting infrastructure provider for org")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Failed to retrieve Infrastructure Provider for org", nil)
 	}
 
-	// Validate the site for which this test is being updated
 	site, err := common.GetSiteFromIDString(ctx, nil, siteID, handler.dbSession)
 	if err != nil {
 		logger.Warn().Err(err).Str("Site ID", siteID).Msg("error getting site from request")
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Error retrieving Site in request", nil)
 	}
-	// verify site's infrastructure provider matches org's infrastructure provider
 	if site.InfrastructureProviderID != ip.ID {
 		return cutil.NewAPIErrorResponse(c, http.StatusBadRequest, "Site specified in request doesn't belong to current org's Provider", nil)
 	}
 
-	// Get the temporal client for the site we are working with
-	temporalClient, err := handler.scp.GetClientByID(site.ID)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to retrieve Temporal client for Site")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, "Failed to retrieve client for Site", nil)
+	stc, apiErr := common.GetRegisteredSiteClient(logger, handler.scp, site)
+	if apiErr != nil {
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, apiErr.Data)
 	}
 
-	// create workflow
-	deleteWorkflowOptions := tclient.StartWorkflowOptions{
-		ID:                       fmt.Sprintf("machine-validation-ext-cfg-delete-%s", extCfgName),
-		WorkflowExecutionTimeout: cutil.WorkflowExecutionTimeout,
-		TaskQueue:                queue.SiteTaskQueue,
-	}
-	deleteProtoRequest := &corev1.RemoveMachineValidationExternalConfigRequest{
-		Name: extCfgName,
-	}
-
-	logger.Info().Msg("triggering MachineValidationExternalConfig delete workflow")
-
-	deleteCtx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
+	ctx, cancel := context.WithTimeout(ctx, cutil.WorkflowContextTimeout)
 	defer cancel()
 
-	// Trigger Site workflow
-	deleteWorkflowRun, err := temporalClient.ExecuteWorkflow(deleteCtx, deleteWorkflowOptions, "RemoveMachineValidationExternalConfig", deleteProtoRequest)
-	if err != nil {
-		logger.Error().Err(err).Msg("failed to synchronously start Temporal workflow to delete MachineValidationExternalConfig")
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to start sync workflow to delete Machine Validation External Config on Site: %s", err), nil)
-	}
-	deleteWorkflowID := deleteWorkflowRun.GetID()
-	logger.Info().Str("Workflow ID", deleteWorkflowID).Msg("executed synchronous delete MachineValidationExternalConfig workflow")
-
-	// Wait for the removal workflow to finish.
-	err = deleteWorkflowRun.Get(deleteCtx, nil)
-	if err != nil {
-		var timeoutErr *tp.TimeoutError
-		if errors.As(err, &timeoutErr) || errors.Is(err, context.DeadlineExceeded) || deleteCtx.Err() != nil {
-			return common.TerminateWorkflowOnTimeOut(c, logger, temporalClient, deleteWorkflowID, err, "MachineValidationExternalConfig", "RemoveMachineValidationExternalConfig")
-		}
-		logger.Error().Err(err).Msg("failed to synchronously execute Temporal workflow to delete MachineValidationExternalConfig")
-		// Only `NotFound` changes the response; other workflow failures stay 500.
-		code, _ := common.UnwrapWorkflowError(err)
-		if code == http.StatusNotFound {
+	apiErr = common.ExecuteCoreGRPC(
+		ctx,
+		stc,
+		corev1.Forge_RemoveMachineValidationExternalConfig_FullMethodName,
+		&corev1.RemoveMachineValidationExternalConfigRequest{
+			Name: extCfgName,
+		},
+		nil,
+		site.ID.String(),
+	)
+	if apiErr != nil {
+		logAPIError(logger, apiErr, "Failed to delete Machine Validation external config via Core gRPC proxy")
+		if apiErr.Code == http.StatusNotFound {
 			return cutil.NewAPIErrorResponse(c, http.StatusNotFound, "No Machine Validation External Config found", nil)
 		}
-		return cutil.NewAPIErrorResponse(c, http.StatusInternalServerError, fmt.Sprintf("Failed to execute sync workflow to delete Machine Validation External Config on Site: %s", err), nil)
+		return cutil.NewAPIErrorResponse(c, apiErr.Code, apiErr.Message, nil)
 	}
 
-	logger.Info().Str("Workflow ID", deleteWorkflowID).Msg("completed synchronous delete MachineValidationExternalConfig workflow")
-
-	// Create response
-	logger.Info().Msg("finishing API handler")
 	return c.JSON(http.StatusAccepted, model.NewAPIDeletionAcceptedResponse())
 }

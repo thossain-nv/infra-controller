@@ -507,6 +507,7 @@ func generatedCommandRequiresSiteScope(
 		resource == "rule" ||
 		resource == "task-run" ||
 		resource == "tray" ||
+		info.Name == "machine validation runs list-all" ||
 		strings.HasPrefix(info.Name, "machine validation tests "):
 		// Guided forms and scalar body flags need a persisted scope so their
 		// resource selectors use the correct Site. Opaque JSON already

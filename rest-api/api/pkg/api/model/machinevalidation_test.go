@@ -569,72 +569,80 @@ func TestNewAPIMachineValidationAttempt(t *testing.T) {
 	}
 }
 
-func TestAPILegacyMachineValidationTestCreateRequest_Validate(t *testing.T) {
-	tests := []struct {
-		desc      string
-		obj       APILegacyMachineValidationTestCreateRequest
-		expectErr bool
-	}{
-		{
-			desc:      "no error",
-			obj:       APILegacyMachineValidationTestCreateRequest{Name: "test-1", Command: "/bin/sh/test1", Args: "-p 12"},
-			expectErr: false,
-		},
-		{
-			desc:      "error no Name",
-			obj:       APILegacyMachineValidationTestCreateRequest{Command: "/bin/sh/test1", Args: "-p 12"},
-			expectErr: true,
-		},
-		{
-			desc:      "error no Command",
-			obj:       APILegacyMachineValidationTestCreateRequest{Name: "test-1", Args: "-p 12"},
-			expectErr: true,
-		},
-		{
-			desc:      "error no args",
-			obj:       APILegacyMachineValidationTestCreateRequest{Name: "test-1", Command: "/bin/sh/test1"},
-			expectErr: true,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.desc, func(t *testing.T) {
-			err := tc.obj.Validate()
-			assert.Equal(t, tc.expectErr, err != nil)
-		})
-	}
-}
+func TestAPIMachineValidationRunsGetAllRequest_Validate(t *testing.T) {
+	validSiteID := uuid.NewString()
 
-func TestAPIMachineValidationExternalConfigCreateRequest_Validate(t *testing.T) {
 	tests := []struct {
 		desc      string
-		obj       APIMachineValidationExternalConfigCreateRequest
-		expectErr bool
+		req       APIMachineValidationRunsGetAllRequest
+		expectErr string
 	}{
 		{
-			desc:      "no error",
-			obj:       APIMachineValidationExternalConfigCreateRequest{Name: "test-1", Description: cutil.GetPtr("test description"), Config: []byte{0, 1, 12}},
-			expectErr: false,
+			desc: "valid site-wide request without optional filters",
+			req: APIMachineValidationRunsGetAllRequest{
+				SiteID: validSiteID,
+			},
 		},
 		{
-			desc:      "no error with no description",
-			obj:       APIMachineValidationExternalConfigCreateRequest{Name: "test-1", Config: []byte{0, 1, 12}},
-			expectErr: false,
+			desc: "valid request with machineId, state and context filters",
+			req: APIMachineValidationRunsGetAllRequest{
+				SiteID:     validSiteID,
+				MachineIDs: []string{"fm100htes3rn1npvbtm5qd57dkilaag7ljugl1llmm7rfuq1ov50i0rpl30"},
+				States:     []string{string(MachineValidationInProgress), string(MachineValidationFailed)},
+				Contexts:   []string{"OnDemand", "Discovery"},
+			},
 		},
 		{
-			desc:      "error no Name",
-			obj:       APIMachineValidationExternalConfigCreateRequest{Config: []byte{0, 1, 12}},
-			expectErr: true,
+			desc:      "missing siteId rejected",
+			req:       APIMachineValidationRunsGetAllRequest{},
+			expectErr: "siteId: " + validationErrorValueRequired,
 		},
 		{
-			desc:      "error no Config",
-			obj:       APIMachineValidationExternalConfigCreateRequest{Name: "test-1"},
-			expectErr: true,
+			desc: "invalid siteId UUID rejected",
+			req: APIMachineValidationRunsGetAllRequest{
+				SiteID: "not-a-uuid",
+			},
+			expectErr: "siteId: " + validationErrorInvalidUUID,
+		},
+		{
+			desc: "blank machineId entry rejected",
+			req: APIMachineValidationRunsGetAllRequest{
+				SiteID:     validSiteID,
+				MachineIDs: []string{"   "},
+			},
+			expectErr: "machineId:",
+		},
+		{
+			desc: "unsupported state rejected",
+			req: APIMachineValidationRunsGetAllRequest{
+				SiteID: validSiteID,
+				States: []string{"UnknownState"},
+			},
+			expectErr: "state:",
+		},
+		{
+			desc: "blank context entry rejected",
+			req: APIMachineValidationRunsGetAllRequest{
+				SiteID:   validSiteID,
+				Contexts: []string{"\t"},
+			},
+			expectErr: "context:",
 		},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			err := tc.obj.Validate()
-			assert.Equal(t, tc.expectErr, err != nil)
+			err := tc.req.Validate()
+			if tc.expectErr == "" {
+				require.NoError(t, err)
+				protoReq := tc.req.ToProto()
+				require.NotNil(t, protoReq)
+				assert.Nil(t, protoReq.GetMachineId())
+				assert.True(t, protoReq.GetIncludeHistory())
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.expectErr)
 		})
 	}
 }

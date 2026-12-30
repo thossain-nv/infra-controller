@@ -228,6 +228,7 @@ var commandPathReplacements = map[string][]string{
 	"update-current-tenant-routing-profile":     {"tenant", "routing-profile", "update-current"},
 	"get-all-machine-validation-results":        {"machine", "validation", "results", "list"},
 	"get-all-machine-validation-runs":           {"machine", "validation", "runs", "list"},
+	"get-all-site-machine-validation-runs":      {"machine", "validation", "runs", "list-all"},
 	"get-all-machine-validation-run-items":      {"machine", "validation", "run-items", "list"},
 	"get-all-machine-validation-attempts":       {"machine", "validation", "attempts", "list"},
 	"get-machine-validation-attempt":            {"machine", "validation", "attempts", "get"},

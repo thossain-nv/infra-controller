@@ -14276,6 +14276,114 @@ paths:
         Org must have an Infrastructure Provider entity and own the Site that
         the Machine belongs to. User must have authorization role with
         `PROVIDER_ADMIN` suffix.
+  '/v2/org/{org}/nico/machine/validation/run':
+    parameters:
+      - schema:
+          type: string
+        name: org
+        in: path
+        required: true
+        description: Name of the Org
+    get:
+      summary: Retrieve all Machine validation runs for a Site
+      tags:
+        - Machine
+      parameters:
+        - schema:
+            type: string
+            format: uuid
+          in: query
+          name: siteId
+          required: true
+          description: ID of the Site
+        - schema:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          in: query
+          name: machineId
+          description: Filter by Machine ID. Repeat the parameter to filter on multiple Machines.
+          style: form
+          explode: true
+        - schema:
+            type: array
+            items:
+              type: string
+              enum:
+                - Started
+                - InProgress
+                - Success
+                - Failed
+                - Skipped
+          in: query
+          name: state
+          description: Filter by validation run state. Repeat the parameter to filter on multiple states.
+          style: form
+          explode: true
+        - schema:
+            type: array
+            items:
+              type: string
+              minLength: 1
+          in: query
+          name: context
+          description: Filter by validation context. Repeat the parameter to filter on multiple contexts.
+          style: form
+          explode: true
+        - schema:
+            $ref: '#/components/schemas/PageNumber'
+            example: 1
+            default: 1
+          in: query
+          name: pageNumber
+          description: Page number for pagination query
+        - schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 20
+          in: query
+          name: pageSize
+          description: Page size for pagination query
+        - schema:
+            type: string
+            enum:
+              - START_TIME_ASC
+              - START_TIME_DESC
+            default: START_TIME_DESC
+          in: query
+          name: orderBy
+          description: Sort validation runs by start time before pagination. Defaults to START_TIME_DESC. Ties use validationID ascending.
+      responses:
+        '200':
+          description: Machine validation runs on the Site
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MachineValidationRun'
+          headers:
+            X-Pagination:
+              schema:
+                type: string
+                example: '{"pageNumber":1,"pageSize":20,"total":1,"orderBy":"START_TIME_DESC"}'
+              description: Pagination result in JSON format
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '500':
+          $ref: '#/components/responses/GenericHttpError'
+      operationId: get-all-site-machine-validation-runs
+      x-fern-sdk-group-name:
+        - machine
+        - validation
+      description: |-
+        Retrieve Machine validation runs across all Machines on a Site. Results default to `START_TIME_DESC`, with ties broken by `validationID` ascending.
+
+        Org must have an Infrastructure Provider entity that owns the Site (`PROVIDER_ADMIN` role), or a Tenant entity with `targetedInstanceCreation` enabled at the Site (`TENANT_ADMIN` role).
   '/v2/org/{org}/nico/machine/validation/test':
     parameters:
       - schema:
@@ -14428,7 +14536,9 @@ paths:
         - machine
         - validation
       description: |-
-        Create an immutable OCI container plugin revision for Machine validation on a Site. When `contexts` is omitted, it defaults to `["OnDemand"]`. New revisions start unverified and disabled; verify the revision (and approve full host access if `plugin.hostAccessFull` is `true`) before enabling it.
+        Create an immutable OCI container plugin revision for Machine validation on a Site. When `contexts` is omitted, it defaults to `["OnDemand"]`. When `components` is omitted, Core defaults it to `["Compute"]`. Supply at least one entry in `supportedPlatforms` for hardware platform matching, because an omitted or empty `supportedPlatforms` list matches no platform during Scout selection.
+
+        New revisions start unverified and disabled. When `plugin.hostAccessFull` is `true`, approve full host access before running on-demand qualification (`runUnverifiedTests: true`), then verify the revision, then enable it.
 
         Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
   '/v2/org/{org}/nico/machine/validation/test/{testId}/version':
@@ -14725,7 +14835,7 @@ paths:
         - machine
         - validation
       description: |-
-        Approve the writable host-root mount for one immutable OCI plugin revision that sets `plugin.hostAccessFull` to `true`.
+        Approve the writable host-root mount for one immutable OCI plugin revision that sets `plugin.hostAccessFull` to `true`. Run this approval before on-demand qualification (`runUnverifiedTests: true`), verification and enabling of a full-host plugin revision.
 
         Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
   '/v2/org/{org}/nico/machine/{machineId}/validation/run':
@@ -25382,7 +25492,7 @@ components:
           items:
             type: string
             minLength: 1
-          description: Optional list of supported hardware platform names.
+          description: Optional list of supported hardware platform names. An omitted or empty list matches no platform during Scout test selection.
         readOnly:
           type: boolean
           default: false
@@ -25398,7 +25508,7 @@ components:
           items:
             type: string
             minLength: 1
-          description: Optional list of hardware components exercised by this test.
+          description: Optional list of hardware components exercised by this test. Defaults to `["Compute"]` on Site when omitted.
         plugin:
           $ref: '#/components/schemas/MachineValidationPluginCreateRequest'
     MachineValidationTestUpdateRequest:

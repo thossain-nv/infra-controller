@@ -47,7 +47,7 @@ func (r ApiApproveMachineValidationTestFullHostRequest) Execute() (*MachineValid
 /*
 ApproveMachineValidationTestFullHost Approve full host access for a Machine validation plugin revision
 
-Approve the writable host-root mount for one immutable OCI plugin revision that sets `plugin.hostAccessFull` to `true`.
+Approve the writable host-root mount for one immutable OCI plugin revision that sets `plugin.hostAccessFull` to `true`. Run this approval before on-demand qualification (`runUnverifiedTests: true`), verification and enabling of a full-host plugin revision.
 
 Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
 
@@ -219,7 +219,9 @@ func (r ApiCreateMachineValidationTestRequest) Execute() (*MachineValidationTest
 /*
 CreateMachineValidationTest Create a Machine validation plugin revision
 
-Create an immutable OCI container plugin revision for Machine validation on a Site. When `contexts` is omitted, it defaults to `["OnDemand"]`. New revisions start unverified and disabled; verify the revision (and approve full host access if `plugin.hostAccessFull` is `true`) before enabling it.
+Create an immutable OCI container plugin revision for Machine validation on a Site. When `contexts` is omitted, it defaults to `["OnDemand"]`. When `components` is omitted, Core defaults it to `["Compute"]`. Supply at least one entry in `supportedPlatforms` for hardware platform matching, because an omitted or empty `supportedPlatforms` list matches no platform during Scout selection.
+
+New revisions start unverified and disabled. When `plugin.hostAccessFull` is `true`, approve full host access before running on-demand qualification (`runUnverifiedTests: true`), then verify the revision, then enable it.
 
 Org must have an Infrastructure Provider entity that owns the Site. User must have authorization role with `PROVIDER_ADMIN` suffix.
 
@@ -3470,6 +3472,247 @@ func (a *MachineAPIService) GetAllMachineValidationTestsExecute(r ApiGetAllMachi
 			return localVarReturnValue, localVarHTTPResponse, newErr
 		}
 		if localVarHTTPResponse.StatusCode == 404 {
+			var v NICoAPIError
+			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
+			if err != nil {
+				newErr.error = err.Error()
+				return localVarReturnValue, localVarHTTPResponse, newErr
+			}
+			newErr.error = formatErrorMessage(localVarHTTPResponse.Status, &v)
+			newErr.model = v
+			return localVarReturnValue, localVarHTTPResponse, newErr
+		}
+		if localVarHTTPResponse.StatusCode == 500 {
+			var v NICoAPIError
+			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
+			if err != nil {
+				newErr.error = err.Error()
+				return localVarReturnValue, localVarHTTPResponse, newErr
+			}
+			newErr.error = formatErrorMessage(localVarHTTPResponse.Status, &v)
+			newErr.model = v
+		}
+		return localVarReturnValue, localVarHTTPResponse, newErr
+	}
+
+	err = a.client.decode(&localVarReturnValue, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
+	if err != nil {
+		newErr := &GenericOpenAPIError{
+			body:  localVarBody,
+			error: err.Error(),
+		}
+		return localVarReturnValue, localVarHTTPResponse, newErr
+	}
+
+	return localVarReturnValue, localVarHTTPResponse, nil
+}
+
+type ApiGetAllSiteMachineValidationRunsRequest struct {
+	ctx        context.Context
+	ApiService *MachineAPIService
+	siteId     *string
+	org        string
+	machineId  *[]string
+	state      *[]string
+	context    *[]string
+	pageNumber *int32
+	pageSize   *int32
+	orderBy    *string
+}
+
+// ID of the Site
+func (r ApiGetAllSiteMachineValidationRunsRequest) SiteId(siteId string) ApiGetAllSiteMachineValidationRunsRequest {
+	r.siteId = &siteId
+	return r
+}
+
+// Filter by Machine ID. Repeat the parameter to filter on multiple Machines.
+func (r ApiGetAllSiteMachineValidationRunsRequest) MachineId(machineId []string) ApiGetAllSiteMachineValidationRunsRequest {
+	r.machineId = &machineId
+	return r
+}
+
+// Filter by validation run state. Repeat the parameter to filter on multiple states.
+func (r ApiGetAllSiteMachineValidationRunsRequest) State(state []string) ApiGetAllSiteMachineValidationRunsRequest {
+	r.state = &state
+	return r
+}
+
+// Filter by validation context. Repeat the parameter to filter on multiple contexts.
+func (r ApiGetAllSiteMachineValidationRunsRequest) Context(context []string) ApiGetAllSiteMachineValidationRunsRequest {
+	r.context = &context
+	return r
+}
+
+// Page number for pagination query
+func (r ApiGetAllSiteMachineValidationRunsRequest) PageNumber(pageNumber int32) ApiGetAllSiteMachineValidationRunsRequest {
+	r.pageNumber = &pageNumber
+	return r
+}
+
+// Page size for pagination query
+func (r ApiGetAllSiteMachineValidationRunsRequest) PageSize(pageSize int32) ApiGetAllSiteMachineValidationRunsRequest {
+	r.pageSize = &pageSize
+	return r
+}
+
+// Sort validation runs by start time before pagination. Defaults to START_TIME_DESC. Ties use validationID ascending.
+func (r ApiGetAllSiteMachineValidationRunsRequest) OrderBy(orderBy string) ApiGetAllSiteMachineValidationRunsRequest {
+	r.orderBy = &orderBy
+	return r
+}
+
+func (r ApiGetAllSiteMachineValidationRunsRequest) Execute() ([]MachineValidationRun, *http.Response, error) {
+	return r.ApiService.GetAllSiteMachineValidationRunsExecute(r)
+}
+
+/*
+GetAllSiteMachineValidationRuns Retrieve all Machine validation runs for a Site
+
+Retrieve Machine validation runs across all Machines on a Site. Results default to `START_TIME_DESC`, with ties broken by `validationID` ascending.
+
+Org must have an Infrastructure Provider entity that owns the Site (`PROVIDER_ADMIN` role), or a Tenant entity with `targetedInstanceCreation` enabled at the Site (`TENANT_ADMIN` role).
+
+	@param ctx context.Context - for authentication, logging, cancellation, deadlines, tracing, etc. Passed from http.Request or context.Background().
+	@param org Name of the Org
+	@return ApiGetAllSiteMachineValidationRunsRequest
+*/
+func (a *MachineAPIService) GetAllSiteMachineValidationRuns(ctx context.Context, org string) ApiGetAllSiteMachineValidationRunsRequest {
+	return ApiGetAllSiteMachineValidationRunsRequest{
+		ApiService: a,
+		ctx:        ctx,
+		org:        org,
+	}
+}
+
+// Execute executes the request
+//
+//	@return []MachineValidationRun
+func (a *MachineAPIService) GetAllSiteMachineValidationRunsExecute(r ApiGetAllSiteMachineValidationRunsRequest) ([]MachineValidationRun, *http.Response, error) {
+	var (
+		localVarHTTPMethod  = http.MethodGet
+		localVarPostBody    interface{}
+		formFiles           []formFile
+		localVarReturnValue []MachineValidationRun
+	)
+
+	localBasePath, err := a.client.cfg.ServerURLWithContext(r.ctx, "MachineAPIService.GetAllSiteMachineValidationRuns")
+	if err != nil {
+		return localVarReturnValue, nil, &GenericOpenAPIError{error: err.Error()}
+	}
+
+	localVarPath := localBasePath + "/v2/org/{org}/nico/machine/validation/run"
+	localVarPath = strings.Replace(localVarPath, "{"+"org"+"}", url.PathEscape(parameterValueToString(r.org, "org")), -1)
+
+	localVarHeaderParams := make(map[string]string)
+	localVarQueryParams := url.Values{}
+	localVarFormParams := url.Values{}
+	if r.siteId == nil {
+		return localVarReturnValue, nil, reportError("siteId is required and must be specified")
+	}
+
+	parameterAddToHeaderOrQuery(localVarQueryParams, "siteId", r.siteId, "form", "")
+	if r.machineId != nil {
+		t := *r.machineId
+		if reflect.TypeOf(t).Kind() == reflect.Slice {
+			s := reflect.ValueOf(t)
+			for i := 0; i < s.Len(); i++ {
+				parameterAddToHeaderOrQuery(localVarQueryParams, "machineId", s.Index(i).Interface(), "form", "multi")
+			}
+		} else {
+			parameterAddToHeaderOrQuery(localVarQueryParams, "machineId", t, "form", "multi")
+		}
+	}
+	if r.state != nil {
+		t := *r.state
+		if reflect.TypeOf(t).Kind() == reflect.Slice {
+			s := reflect.ValueOf(t)
+			for i := 0; i < s.Len(); i++ {
+				parameterAddToHeaderOrQuery(localVarQueryParams, "state", s.Index(i).Interface(), "form", "multi")
+			}
+		} else {
+			parameterAddToHeaderOrQuery(localVarQueryParams, "state", t, "form", "multi")
+		}
+	}
+	if r.context != nil {
+		t := *r.context
+		if reflect.TypeOf(t).Kind() == reflect.Slice {
+			s := reflect.ValueOf(t)
+			for i := 0; i < s.Len(); i++ {
+				parameterAddToHeaderOrQuery(localVarQueryParams, "context", s.Index(i).Interface(), "form", "multi")
+			}
+		} else {
+			parameterAddToHeaderOrQuery(localVarQueryParams, "context", t, "form", "multi")
+		}
+	}
+	if r.pageNumber != nil {
+		parameterAddToHeaderOrQuery(localVarQueryParams, "pageNumber", r.pageNumber, "form", "")
+	} else {
+		var defaultValue int32 = 1
+		parameterAddToHeaderOrQuery(localVarQueryParams, "pageNumber", defaultValue, "form", "")
+		r.pageNumber = &defaultValue
+	}
+	if r.pageSize != nil {
+		parameterAddToHeaderOrQuery(localVarQueryParams, "pageSize", r.pageSize, "form", "")
+	}
+	if r.orderBy != nil {
+		parameterAddToHeaderOrQuery(localVarQueryParams, "orderBy", r.orderBy, "form", "")
+	} else {
+		var defaultValue string = "START_TIME_DESC"
+		parameterAddToHeaderOrQuery(localVarQueryParams, "orderBy", defaultValue, "form", "")
+		r.orderBy = &defaultValue
+	}
+	// to determine the Content-Type header
+	localVarHTTPContentTypes := []string{}
+
+	// set Content-Type header
+	localVarHTTPContentType := selectHeaderContentType(localVarHTTPContentTypes)
+	if localVarHTTPContentType != "" {
+		localVarHeaderParams["Content-Type"] = localVarHTTPContentType
+	}
+
+	// to determine the Accept header
+	localVarHTTPHeaderAccepts := []string{"application/json"}
+
+	// set Accept header
+	localVarHTTPHeaderAccept := selectHeaderAccept(localVarHTTPHeaderAccepts)
+	if localVarHTTPHeaderAccept != "" {
+		localVarHeaderParams["Accept"] = localVarHTTPHeaderAccept
+	}
+	req, err := a.client.prepareRequest(r.ctx, localVarPath, localVarHTTPMethod, localVarPostBody, localVarHeaderParams, localVarQueryParams, localVarFormParams, formFiles)
+	if err != nil {
+		return localVarReturnValue, nil, err
+	}
+
+	localVarHTTPResponse, err := a.client.callAPI(req)
+	if err != nil || localVarHTTPResponse == nil {
+		return localVarReturnValue, localVarHTTPResponse, err
+	}
+
+	localVarBody, err := io.ReadAll(localVarHTTPResponse.Body)
+	localVarHTTPResponse.Body.Close()
+	localVarHTTPResponse.Body = io.NopCloser(bytes.NewBuffer(localVarBody))
+	if err != nil {
+		return localVarReturnValue, localVarHTTPResponse, err
+	}
+
+	if localVarHTTPResponse.StatusCode >= 300 {
+		newErr := &GenericOpenAPIError{
+			body:  localVarBody,
+			error: localVarHTTPResponse.Status,
+		}
+		if localVarHTTPResponse.StatusCode == 400 {
+			var v NICoAPIError
+			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
+			if err != nil {
+				newErr.error = err.Error()
+				return localVarReturnValue, localVarHTTPResponse, newErr
+			}
+			newErr.error = formatErrorMessage(localVarHTTPResponse.Status, &v)
+			newErr.model = v
+			return localVarReturnValue, localVarHTTPResponse, newErr
+		}
+		if localVarHTTPResponse.StatusCode == 403 {
 			var v NICoAPIError
 			err = a.client.decode(&v, localVarBody, localVarHTTPResponse.Header.Get("Content-Type"))
 			if err != nil {

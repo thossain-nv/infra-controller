@@ -221,6 +221,9 @@ RESOURCE_OVERRIDES = {
     'task_run_advance': {'no_wait': True},
     'task_run_cancel': {'no_wait': True},
     'machine_decommission': {'no_wait': True},
+    'machine_validation_test': {'no_wait': True},
+    'machine_validation_test_version_verify': {'no_wait': True},
+    'machine_validation_test_version_approve_full_host': {'no_wait': True},
 
     # Machine Spectrum-X multiplane: the update requires exactly one rail
     # selector and one plane selector — a conditional the schema cannot mark
@@ -301,6 +304,8 @@ SKIP_PATHS = {
     '/v2/org/{org}/nico/ipblock/{ipBlockId}/derived',
     # DPU Extension Service versioned sub-resource
     '/v2/org/{org}/nico/dpu-extension-service/{dpuExtensionServiceId}/version/{version}',
+    # Site-wide Machine validation run listing (collides with machine_validation_run under /machine/{machineId}/validation/run)
+    '/v2/org/{org}/nico/machine/validation/run',
     # Expected machine batch
     '/v2/org/{org}/nico/expected-machine/batch',
     # Instance batch (handled separately as instance_batch module)

@@ -958,6 +958,7 @@ navigation:
               - section: Validation
                 skip-slug: true
                 contents:
+                  - GET /v2/org/{org}/nico/machine/validation/run
                   - GET /v2/org/{org}/nico/machine/validation/test
                   - POST /v2/org/{org}/nico/machine/validation/test
                   - GET /v2/org/{org}/nico/machine/validation/test/{testId}/version

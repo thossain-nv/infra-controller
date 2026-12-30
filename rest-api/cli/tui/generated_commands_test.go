@@ -116,6 +116,7 @@ func TestAllCommands_RegistersConciseAliases(t *testing.T) {
 		{name: "machine dpu reprovision", want: true},
 		{name: "machine validation results list", want: true},
 		{name: "machine validation runs list", want: true},
+		{name: "machine validation runs list-all", want: true},
 		{name: "machine validation run-items list", want: true},
 		{name: "machine validation attempts list", want: true},
 		{name: "machine validation attempts get", want: true},
